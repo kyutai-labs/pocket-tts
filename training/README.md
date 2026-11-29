@@ -230,6 +230,55 @@ What to know before using it:
 - The run does no validation, which needs the teacher's targets; evaluate the checkpoints instead
   (see [Evaluate](#evaluate)).
 
+### Reinforcement learning on z
+
+`gaussian_z_rl.yaml` fine-tunes a trained 24-layer model to make fewer word errors on texts it
+finds hard, with GRPO on the backbone output z (`training/rl.py`):
+
+- Rollouts: 64 samples of one text with one voice per step, at temperature 0.3 and CFG 1. The
+  frozen sampler head reads `z_t + sigma * eps_t` instead of `z_t`, with one fresh `eps_t` per
+  frame, so the policy is a Gaussian on z.
+- Reward: minus the WER (capped at 100%) of each rollout under Whisper, standardised within the
+  64 rollouts of the text.
+- Loss: `rl_weight * RL + anchor_weight * anchor`. The RL term is the policy gradient of the
+  Gaussian, computed on one teacher-forced backbone pass over the rollouts: its gradient with
+  respect to `z_t` is `-A * eps_t / sigma`, averaged over frames and rollouts. No gradient goes
+  through the head, Mimi or the ASR. The anchor is the squared distance between z and the frozen
+  starting model's guided z (`distill_cfg_coef: 2.0`) on the same rollouts, plus 8 rows per step
+  of ordinary texts that get only the anchor.
+- Only the backbone trains (AdamW, lr 2e-5); the sampler head, the EOS head and Mimi are frozen.
+
+You provide:
+- A teacher: `model_config` with `start_from_pretrained: true` (the example uses the released
+  24-layer English model), or your own checkpoint as in `depth_distill.yaml`
+  (`distill_teacher_config`, `distill_teacher_weights`, and the same architecture as
+  `model_config`, so that the student starts as an exact copy).
+- `rl.text_file`: the texts to get better at, one per line. Use texts the model gets wrong
+  (long sentences, numbers, addresses, codes, rare names), and keep some apart for evaluation.
+- `rl.anchor_text_file`: ordinary texts, one per line (e.g. transcripts of your training data).
+- `data.train_jsonl`: a training manifest, used only for its voice prompts.
+
+```bash
+uv run training/train.py training/configs/gaussian_z_rl.yaml
+```
+
+One step costs about 6.4 s on one H100 (0.156 steps/s): 2300 steps take about 4 hours. Most of
+it is the 72 rollouts and their transcription.
+
+`sigma` sets how far the rollouts explore: 0.5546 was tuned for a teacher whose z has an RMS of
+about 0.9 per channel (logged as `rl_z_rms`); scale it with your teacher's. The training log shows
+the rollouts' mean WER (`rl_wer`) and its spread within the group (`rl_wer_sd`), which should stay
+well above 0: a group whose rollouts all score the same gives no gradient.
+
+Evaluate the EMA weights at `--cfg 1` (the anchor bakes the guidance in), on held-out texts of the
+kind you trained on: `training/eval/librispeech.py` reads its target texts from the last column of
+a cross-sentence `--list` file, so you can put yours there next to LibriSpeech voice prompts. Check
+the usual LibriSpeech test-clean list too, for regressions on ordinary text.
+
+On a held-out set of 128 difficult texts (3 training seeds, 3 sampling seeds, Granite ASR), our
+24-layer teacher went from 15.9% to 9.3% WER (UTMOS 4.05 to 3.98, speaker similarity 0.930 to
+0.915). The anchor alone, without the RL term, reached 12.8%.
+
 ### Training format
 
 By default, the training saves:

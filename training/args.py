@@ -122,7 +122,7 @@ class RLArgs:
     anchor_text_file: str = ""  # anchor-only texts, one per line
     anchor_rows: int = 8
     group: int = 64  # rollouts of the same text and voice
-    sigma: float = 0.5546  # std of the noise on z (our teacher's z has an RMS of ~0.9)
+    sigma: float = 0.5546  # std of the noise on z
     temp: float = 0.3
     max_sec: float = 20.0
     asr: str = "openai/whisper-large-v3-turbo"  # a Whisper checkpoint

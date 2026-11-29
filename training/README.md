@@ -265,19 +265,17 @@ uv run training/train.py training/configs/gaussian_z_rl.yaml
 One step costs about 6.4 s on one H100 (0.156 steps/s): 2300 steps take about 4 hours. Most of
 it is the 72 rollouts and their transcription.
 
-`sigma` sets how far the rollouts explore: 0.5546 was tuned for a teacher whose z has an RMS of
-about 0.9 per channel (logged as `rl_z_rms`); scale it with your teacher's. The training log shows
-the rollouts' mean WER (`rl_wer`) and its spread within the group (`rl_wer_sd`), which should stay
-well above 0: a group whose rollouts all score the same gives no gradient.
+`sigma` sets how far the rollouts explore. The training log shows the rollouts' mean WER
+(`rl_wer`) and its spread within the group (`rl_wer_sd`): a group whose rollouts all score the
+same gives no gradient. The shipped 0.5546 gives `rl_wer_sd` of about 0.15 over the first 100 steps
+with the released 24-layer English model, the same as on the teacher it was tuned for. For another
+teacher, set `sigma` so that `rl_wer_sd` starts in that range; the scale of z (`rl_z_rms`) is not a
+guide (the released model's z has a third of our teacher's RMS and still needs the same `sigma`).
 
 Evaluate the EMA weights at `--cfg 1` (the anchor bakes the guidance in), on held-out texts of the
 kind you trained on: `training/eval/librispeech.py` reads its target texts from the last column of
 a cross-sentence `--list` file, so you can put yours there next to LibriSpeech voice prompts. Check
 the usual LibriSpeech test-clean list too, for regressions on ordinary text.
-
-On a held-out set of 128 difficult texts (3 training seeds, 3 sampling seeds, Granite ASR), our
-24-layer teacher went from 15.9% to 9.3% WER (UTMOS 4.05 to 3.98, speaker similarity 0.930 to
-0.915). The anchor alone, without the RL term, reached 12.8%.
 
 ### Training format
 

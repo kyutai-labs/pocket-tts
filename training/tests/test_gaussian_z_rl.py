@@ -1,6 +1,6 @@
 import torch
 
-from training.rl.gaussian_z_rl import group_advantages, surrogate
+from training.rl.gaussian_z_rl import group_advantages, surrogate, weight_noise
 
 
 def test_surrogate_gradient_is_the_score_function():
@@ -28,3 +28,15 @@ def test_advantages_are_standardised_per_group():
     # Shifting one group's rewards leaves the other groups untouched.
     shifted = group_advantages(rewards + torch.tensor([0, 0, 100.0, 100.0, 0]), lens, groups)
     torch.testing.assert_close(shifted, adv)
+
+
+def test_weight_noise_gives_each_row_its_own_mirrored_weights():
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(3, 2)
+    x = torch.randn(1, 5, 3)
+    clean = lin(x)
+    with weight_noise([lin], 0.1, 4):
+        y = lin(x)  # [4, 5, 2]: one perturbed copy of the layer per row
+    assert (y[0] - clean[0]).abs().max() > 1e-3 and (y[0] - y[1]).abs().max() > 1e-3
+    torch.testing.assert_close((y[:2] + y[2:]) / 2, clean.expand(2, -1, -1), atol=1e-2, rtol=0)
+    assert not lin._forward_hooks  # hooks removed on exit

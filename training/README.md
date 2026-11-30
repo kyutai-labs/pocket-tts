@@ -275,6 +275,17 @@ with the released 24-layer English model, the same as on the teacher it was tune
 teacher, set `sigma` so that `rl_reward_sd` starts in that range; the scale of z (`rl_z_rms`) is not a
 guide (the released model's z has a third of our teacher's RMS and still needs the same `sigma`).
 
+Instead of noise on z, the rollouts can explore with noise on the backbone weights: set
+`rl.weight_noise` (e.g. 0.28) to give each rollout its own copy of every backbone Linear weight
+(transformer, `input_linear`, `z_proj`; the sampler and EOS heads stay clean), perturbed by
+Gaussian noise of std `weight_noise` times the weight's RMS, in mirrored pairs (+d, -d). The
+perturbed backbone's output z' then plays the role of z + sigma * eps, and the loss is unchanged
+with eps = (z' - z) / sigma: where a rollout beats its group, z moves toward what the perturbed
+model produced. Each rollout's weight copy is held in bfloat16 during its generation, so the
+rollouts run in chunks of `rl.weight_noise_chunk` rows: about 0.6 GB per row for the 24-layer
+model, ~20 GB for a chunk of 32. `rl_weight` needs retuning, as z' - z has a different scale from
+sigma * eps.
+
 Evaluate the EMA weights at `--cfg 1` (the anchor bakes the guidance in), on held-out texts of the
 kind you trained on: `training/eval/librispeech.py` reads its target texts from the last column of
 a cross-sentence `--list` file, so you can put yours there next to LibriSpeech voice prompts. Check

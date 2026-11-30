@@ -39,7 +39,8 @@ from training.modules.builders import head_from_state
 from training.modules.model import TrainableTTS
 from training.modules.samplers import build_flow
 from training.modules.utils import dit_init, stamp_state_names
-from training.refl import Rewards, refl_loss
+from training.reward.utmos_ctc import UtmosCtc
+from training.rl.refl import refl_loss
 from training.scripts.shrink_checkpoint import (
     low_rank_text_table,
     narrow_attention,
@@ -667,7 +668,7 @@ def test_refl_step(monkeypatch: pytest.MonkeyPatch):
             ),
         }
     )
-    rewards: Any = Rewards.__new__(Rewards)
+    rewards: Any = UtmosCtc.__new__(UtmosCtc)
     rewards.mimi = build_mimi(small).eval().requires_grad_(False)
     stamp_state_names(rewards.mimi)
     rewards.resample = lambda w: w

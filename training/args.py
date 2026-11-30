@@ -83,7 +83,7 @@ class OptimArgs:
 
 @dataclass
 class ReflArgs:
-    """Reward fine-tuning (training/refl.py). Each step rolls out up to `rows` rows of the batch
+    """Reward fine-tuning (training/rl/refl.py). Each step rolls out up to `rows` rows of the batch
     without gradients, re-runs the backbone teacher-forced on the rollout with gradients,
     re-applies the sampler head on the rollout's own noise, decodes with the frozen Mimi decoder
     and backpropagates the rewards. The batch's usual loss (the distillation loss in a
@@ -107,11 +107,37 @@ class ReflArgs:
 
 
 @dataclass
+class RLArgs:
+    """Gaussian Z RL (training/rl/gaussian_z_rl.py): GRPO on the backbone output z. Each step rolls
+    out `group` samples of one text of `text_file` with one voice of the batch, the frozen heads
+    reading z + sigma * eps (one fresh eps per frame); the reward (reward.WhisperWER, any other
+    function of the audio and the text can replace it) is minus the Whisper WER of each rollout, standardised
+    within the group. The loss is
+    rl_weight * policy-gradient surrogate + anchor_weight * anchor, where the anchor pulls z onto
+    the frozen teacher's guidance-combined z (distill_cfg_coef) on every rolled-out row, plus
+    `anchor_rows` extra rows of `anchor_text_file` that get only the anchor. Needs a
+    distillation setup (distill_cfg_coef > 0: the frozen teacher, frozen heads)."""
+
+    enabled: bool = False
+    text_file: str = ""  # training texts, one per line
+    anchor_text_file: str = ""  # anchor-only texts, one per line
+    anchor_rows: int = 8
+    group: int = 64  # rollouts of the same text and voice
+    sigma: float = 0.5546  # std of the noise on z
+    temp: float = 0.3
+    max_sec: float = 20.0
+    asr: str = "openai/whisper-large-v3-turbo"  # the Whisper checkpoint of the WER reward
+    rl_weight: float = 2.668
+    anchor_weight: float = 2.0
+
+
+@dataclass
 class TrainArgs:
     data: DataArgs = field(default_factory=DataArgs)
     flow: FlowArgs = field(default_factory=FlowArgs)
     optim: OptimArgs = field(default_factory=OptimArgs)
     refl: ReflArgs = field(default_factory=ReflArgs)
+    rl: RLArgs = field(default_factory=RLArgs)
 
     # A pocket-tts model config (e.g. pocket_tts/config/english.yaml or a local
     # variant). Defines the FlowLM/Mimi architecture, the tokenizer, and the
@@ -266,10 +292,18 @@ class TrainArgs:
             raise ValueError("refl and head_distill are separate runs: set one")
         if self.refl.enabled and not (self.refl.utmos_weight > 0 or self.refl.ctc_weight > 0):
             raise ValueError("refl.enabled needs refl.utmos_weight or refl.ctc_weight > 0")
+        if self.rl.enabled and (
+            self.refl.enabled or self.head_distill or self.distill_teacher_cache
+        ):
+            raise ValueError("rl needs the live teacher: no refl, head_distill or teacher cache")
+        if self.rl.enabled and not (self.distill_cfg_coef > 0 and self.rl.text_file):
+            raise ValueError("rl.enabled needs distill_cfg_coef > 0 (the anchor) and rl.text_file")
+        if self.rl.enabled and self.rl.anchor_rows > 0 and not self.rl.anchor_text_file:
+            raise ValueError("rl.anchor_rows > 0 needs rl.anchor_text_file")
 
 
 def _from_dict(cls: type[T], data: dict[str, Any]) -> T:
-    sub = {"data": DataArgs, "flow": FlowArgs, "optim": OptimArgs, "refl": ReflArgs}
+    sub = {"data": DataArgs, "flow": FlowArgs, "optim": OptimArgs, "refl": ReflArgs, "rl": RLArgs}
     kwargs = {}
     fields = {f.name: f for f in dataclasses.fields(cls)}
     for key, value in data.items():

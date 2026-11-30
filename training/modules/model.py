@@ -220,6 +220,7 @@ class TrainableTTS(nn.Module):
         eos_threshold: float = -1.0,
         eos_countdown: int = 1,
         noises: list[torch.Tensor] | None = None,  # if given, collects each step's [B, C] noise
+        z_noise: torch.Tensor | None = None,  # [max_frames, B, dim] added to z (the policy noise)
     ) -> list[torch.Tensor]:
         """Sample a batch of utterances with arbitrary prefix lengths.
 
@@ -284,6 +285,8 @@ class TrainableTTS(nn.Module):
             noise = temp**0.5 * torch.randn(B, self.ldim, device=device, dtype=z.dtype)
             if noises is not None:
                 noises.append(noise)
+            if z_noise is not None:
+                z = z + z_noise[t].to(z.dtype)
             latent = self.flow.decode(partial(fl.flow_net, z), noise, n_steps)
             fired = (fl.out_eos(z).squeeze(-1) > eos_threshold) & (countdown < 0)
             countdown = torch.where(fired, torch.full_like(countdown, eos_countdown), countdown)

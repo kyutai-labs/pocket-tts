@@ -42,7 +42,10 @@ from training.distributed import (
 )
 from training.modules.builders import build_models
 from training.modules.model import TrainableTTS
-from training.refl import Rewards, refl_loss
+from training.reward.utmos_ctc import UtmosCtc
+from training.reward.whisper_wer import WhisperWER
+from training.rl.gaussian_z_rl import GaussianZRL
+from training.rl.refl import refl_loss
 from training.train_utils import (
     ProgressLog,
     _compile_models,
@@ -150,8 +153,8 @@ def setup(config_path: str) -> Run:
     )
 
     wrapped: nn.Module = model
-    if is_torchrun() and args.refl.enabled:
-        # REFL averages its gradients itself; the ranks start from rank 0's weights, as under DDP.
+    if is_torchrun() and (args.refl.enabled or args.rl.enabled):
+        # REFL and RL average their gradients themselves; the ranks start from rank 0's weights, as under DDP.
         for t in model.state_dict().values():
             torch.distributed.broadcast(t, 0)
     elif is_torchrun():
@@ -218,7 +221,12 @@ def main(config_path: str):
     autocast = torch.autocast(
         device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     )
-    refl_rewards = Rewards(args.refl, device, mimi) if args.refl.enabled else None
+    refl_rewards = UtmosCtc(args.refl, device, mimi) if args.refl.enabled else None
+    rl = None
+    if args.rl.enabled:
+        # Any other reward (audio, text) -> one number per rollout can go here.
+        reward = WhisperWER(args.rl.asr, mimi.sample_rate, device)
+        rl = GaussianZRL(args.rl, mimi, tokenize, reward)
     model.train()
     # scancel sends SIGTERM 30s (KillWait) before SIGKILL; finish the step and
     # checkpoint inside that window so a cancelled job resumes losslessly.
@@ -268,16 +276,19 @@ def main(config_path: str):
                     mimi, batch, device
                 )
                 text_tokens, z_target = batch.text_tokens, None
-            with autocast:
-                loss, metrics = run.wrapped(
-                    latents,
-                    mask,
-                    text_tokens,
-                    voice_prompt_latents,
-                    update_stats=step < args.stats_ema_steps,
-                    num_voice_prompt_frames=num_voice_prompt_frames,
-                    z_target=z_target,
-                )
+            if rl is not None:  # the batch only provides voices
+                loss, metrics = rl.loss(model, voice_prompt_latents, num_voice_prompt_frames)
+            else:
+                with autocast:
+                    loss, metrics = run.wrapped(
+                        latents,
+                        mask,
+                        text_tokens,
+                        voice_prompt_latents,
+                        update_stats=step < args.stats_ema_steps,
+                        num_voice_prompt_frames=num_voice_prompt_frames,
+                        z_target=z_target,
+                    )
             if refl_rewards is not None:
                 reward_loss, refl_stats = refl_loss(
                     model,
@@ -293,7 +304,7 @@ def main(config_path: str):
                 if reward_loss is not None:
                     loss = loss + reward_loss
             (loss / args.grad_accum_steps).backward()
-        if refl_rewards is not None and run.world_size > 1:
+        if (refl_rewards is not None or rl is not None) and run.world_size > 1:
             average_grads([p for p in model.parameters() if p.requires_grad])
         grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), args.optim.max_norm)
         if not torch.isfinite(grad_norm):

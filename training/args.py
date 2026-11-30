@@ -109,9 +109,10 @@ class ReflArgs:
 @dataclass
 class RLArgs:
     """Gaussian Z RL (training/rl.py): GRPO on the backbone output z. Each step rolls out `group`
-    samples of one text of `text_file` with one voice of the batch, the sampler head reading
-    z + sigma * eps (one fresh eps per frame); the reward is minus the Whisper WER of each
-    rollout, standardised within the group. The loss is
+    samples of one text of `text_file` with one voice of the batch, the frozen heads reading
+    z + sigma * eps (one fresh eps per frame); the reward (rl.WhisperWER, any other function of
+    the audio and the text can replace it) is minus the Whisper WER of each rollout, standardised
+    within the group. The loss is
     rl_weight * policy-gradient surrogate + anchor_weight * anchor, where the anchor pulls z onto
     the frozen teacher's guidance-combined z (distill_cfg_coef) on every rolled-out row, plus
     `anchor_rows` extra rows of `anchor_text_file` that get only the anchor. Needs a
@@ -125,7 +126,7 @@ class RLArgs:
     sigma: float = 0.5546  # std of the noise on z
     temp: float = 0.3
     max_sec: float = 20.0
-    asr: str = "openai/whisper-large-v3-turbo"  # a Whisper checkpoint
+    asr: str = "openai/whisper-large-v3-turbo"  # the Whisper checkpoint of the WER reward
     rl_weight: float = 2.668
     anchor_weight: float = 2.0
 

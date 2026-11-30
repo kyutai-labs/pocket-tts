@@ -12,7 +12,7 @@ rl:
   anchor_text_file: data/anchor_texts.txt  # ordinary texts, one per line
   anchor_rows: 8
   group: 64
-  sigma: 0.5546  # rl_wer_sd ~0.15 at the start with this model (see the README)
+  sigma: 0.5546  # rl_reward_sd ~0.15 at the start with this model (see the README)
   temp: 0.3
   max_sec: 20.0
   rl_weight: 2.668

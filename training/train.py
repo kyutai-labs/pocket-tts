@@ -43,7 +43,7 @@ from training.distributed import (
 from training.modules.builders import build_models
 from training.modules.model import TrainableTTS
 from training.refl import Rewards, refl_loss
-from training.rl import GaussianZRL
+from training.rl import GaussianZRL, WhisperWER
 from training.train_utils import (
     ProgressLog,
     _compile_models,
@@ -220,7 +220,11 @@ def main(config_path: str):
         device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     )
     refl_rewards = Rewards(args.refl, device, mimi) if args.refl.enabled else None
-    rl = GaussianZRL(args.rl, mimi, tokenize, device) if args.rl.enabled else None
+    rl = None
+    if args.rl.enabled:
+        # Any other reward (audio, text) -> one number per rollout can go here.
+        reward = WhisperWER(args.rl.asr, mimi.sample_rate, device)
+        rl = GaussianZRL(args.rl, mimi, tokenize, reward)
     model.train()
     # scancel sends SIGTERM 30s (KillWait) before SIGKILL; finish the step and
     # checkpoint inside that window so a cancelled job resumes losslessly.

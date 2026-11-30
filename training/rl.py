@@ -2,15 +2,19 @@
 
 The policy is a Gaussian on z: the rollouts (no gradient) feed z_t + sigma * eps_t to the frozen
 sampler head, with one fresh eps_t per frame, and the sampled latent is fed back as usual. Each
-step rolls out `group` samples of one text with one voice; the reward of a rollout is minus the
-Whisper WER of its decoded audio (capped at 100%), standardised within the group. One
-teacher-forced backbone pass over the rollouts then gives z with gradients, and the policy
-gradient is the score function of N(z, sigma^2): d log N(Z; z, sigma^2) / dz = eps / sigma at the
-rollout's Z = z + sigma * eps. No gradient goes through the head, the codec or the ASR.
+step rolls out `group` samples of one text with one voice; each rollout's decoded audio gets a
+reward (any function of the audio and the text, see `Reward`; `WhisperWER` is the one we used),
+standardised within the group. One teacher-forced backbone pass over the rollouts then gives z
+with gradients, and the policy gradient is the score function of N(z, sigma^2):
+d log N(Z; z, sigma^2) / dz = eps / sigma at the rollout's Z = z + sigma * eps. No gradient goes
+through the head, the codec or the reward, so the reward needs not be differentiable.
 
 The anchor keeps the backbone near the frozen teacher: the squared distance between z and the
 teacher's guidance-combined z on the same rollout context, on every rolled-out row, plus a few
-rows of ordinary texts (no noise on z, no reward) that get only the anchor.
+rows of ordinary texts (no noise on z, no reward) that get only the anchor. Both policies are
+Gaussians with the same sigma, so their KL is this squared distance summed over the D dimensions
+of z and divided by 2 sigma^2; we take the mean over dimensions, and the constant D / (2 sigma^2)
+is absorbed in anchor_weight.
 """
 
 import random
@@ -81,54 +85,66 @@ def decode(mimi: MimiModel, lats: list[torch.Tensor], bs: int = 8) -> list[torch
     return wavs
 
 
-class GaussianZRL:
-    """The training texts, the frozen ASR, and the loss of one step."""
+# A reward maps the rollouts of one text (waveforms at the codec's sample rate) and that text to
+# one number per rollout, higher is better. Only its ranking within the group matters (the
+# rewards are standardised), and it is never differentiated.
+Reward = Callable[[list[torch.Tensor], str], torch.Tensor]
 
-    def __init__(
-        self,
-        ra: RLArgs,
-        mimi: MimiModel,
-        tokenize: Callable[[str], list[int]],
-        device: torch.device,
-    ):
+
+class WhisperWER:
+    """Reward = minus the Whisper WER against the text, capped at 100%; an empty transcript is a
+    full error."""
+
+    def __init__(self, asr: str, sample_rate: int, device: torch.device):
         import torchaudio
         from transformers import pipeline
         from whisper_normalizer.english import EnglishTextNormalizer
 
-        self.ra, self.mimi, self.tokenize = ra, mimi, tokenize
         self.norm = EnglishTextNormalizer()
         # English only, no timestamps: cheaper than the eval's long-form decoding.
         self.asr = pipeline(
-            "automatic-speech-recognition", model=ra.asr, device=device, torch_dtype=torch.float16
+            "automatic-speech-recognition", model=asr, device=device, torch_dtype=torch.float16
         )
         self.resample = partial(
-            torchaudio.functional.resample, orig_freq=mimi.sample_rate, new_freq=16000
+            torchaudio.functional.resample, orig_freq=sample_rate, new_freq=16000
         )
 
-        def lines(path: str) -> list[str]:
-            if not path:
-                return []
-            out = [t.strip() for t in Path(path).read_text().splitlines() if self.norm(t)]
-            assert out, f"no text in {path}"
-            return out
-
-        self.texts, self.anchor_texts = lines(ra.text_file), lines(ra.anchor_text_file)
-
-    def wer(self, lats: list[torch.Tensor], text: str) -> torch.Tensor:
-        """Capped WER of each rollout against `text`; an empty transcript is a full error."""
-        wavs = [self.resample(w.float()).cpu().numpy() for w in decode(self.mimi, lats)]
+    def __call__(self, wavs: list[torch.Tensor], text: str) -> torch.Tensor:
+        ref = self.norm(text)
+        if not ref:  # nothing to recognise: no signal
+            return torch.zeros(len(wavs))
         hyps = [
             o["text"]
             for o in self.asr(
-                [{"array": w, "sampling_rate": 16000} for w in wavs],  # ty: ignore[invalid-argument-type]
+                [
+                    {"array": self.resample(w.float()).cpu().numpy(), "sampling_rate": 16000}
+                    for w in wavs
+                ],  # ty: ignore[invalid-argument-type]
                 batch_size=32,
                 generate_kwargs={"language": "en", "task": "transcribe", "max_new_tokens": 160},
             )
         ]
-        ref = self.norm(text)
-        return torch.tensor(
+        return -torch.tensor(
             [min(1.0, jiwer.wer(ref, h)) if h else 1.0 for h in map(self.norm, hyps)]
         )
+
+
+class GaussianZRL:
+    """The training texts, the reward, and the loss of one step."""
+
+    def __init__(
+        self, ra: RLArgs, mimi: MimiModel, tokenize: Callable[[str], list[int]], reward: Reward
+    ):
+        self.ra, self.mimi, self.tokenize, self.reward = ra, mimi, tokenize, reward
+
+        def lines(path: str) -> list[str]:
+            if not path:
+                return []
+            out = [t.strip() for t in Path(path).read_text().splitlines() if t.strip()]
+            assert out, f"no text in {path}"
+            return out
+
+        self.texts, self.anchor_texts = lines(ra.text_file), lines(ra.anchor_text_file)
 
     def loss(
         self,
@@ -163,7 +179,9 @@ class GaussianZRL:
         if not keep:
             return torch.zeros((), device=device, requires_grad=True), stats
         hard = [j for j, b in enumerate(keep) if b < G]
-        wer = self.wer([outs[keep[j]] for j in hard], text) if hard else torch.zeros(0)
+        rew = torch.zeros(0)
+        if hard:
+            rew = self.reward(decode(self.mimi, [outs[keep[j]] for j in hard]), text).float()
 
         T = max(lens[b] for b in keep)
         lat = torch.stack([F.pad(outs[b], (0, 0, 0, T - lens[b])) for b in keep])
@@ -181,8 +199,8 @@ class GaussianZRL:
         )
         if hard:
             h = torch.tensor(hard, device=device)
-            adv = group_advantages(-wer.to(device), L[h], torch.zeros_like(h))
+            adv = group_advantages(rew.to(device), L[h], torch.zeros_like(h))
             e = eps[:T, kb[h]].transpose(0, 1)
             loss = loss + ra.rl_weight * surrogate(z[h], e, adv, L[h], ra.sigma)
-            stats.update(rl_wer=wer.mean(), rl_wer_sd=wer.std(unbiased=False))
+            stats.update(rl_reward=rew.mean(), rl_reward_sd=rew.std(unbiased=False))
         return loss, stats

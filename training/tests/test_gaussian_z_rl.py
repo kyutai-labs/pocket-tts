@@ -1,6 +1,7 @@
 import torch
 
 from training.rl.gaussian_z_rl import group_advantages, surrogate
+from training.rl.weight_noise import WeightNoise, pull_loss
 
 
 def test_surrogate_gradient_is_the_score_function():
@@ -28,3 +29,29 @@ def test_advantages_are_standardised_per_group():
     # Shifting one group's rewards leaves the other groups untouched.
     shifted = group_advantages(rewards + torch.tensor([0, 0, 100.0, 100.0, 0]), lens, groups)
     torch.testing.assert_close(shifted, adv)
+
+
+def test_weight_noise_rows_and_pull_loss():
+    torch.manual_seed(0)
+    lin = torch.nn.Linear(3, 2, bias=False)
+    x = torch.randn(1, 5, 3)
+    with WeightNoise([lin], 0.1, 4) as wn:
+        d = wn.d[0].float()
+        y = lin(x)  # [4, 5, 2]: one perturbed copy of the layer per row
+    torch.testing.assert_close(d[0], -d[1])  # mirrored pairs
+    expected = x @ (lin.weight[None] + d).transpose(1, 2)
+    torch.testing.assert_close(y, expected, atol=1e-2, rtol=1e-2)
+    assert not lin._forward_hooks  # hooks removed on exit
+    # d loss / dz = A (z - z') / s^2 / len / N on valid frames.
+    z = torch.randn(2, 4, 3, requires_grad=True)
+    zp, adv, lens, s = (
+        torch.randn(2, 4, 3),
+        torch.tensor([1.0, -2.0]),
+        torch.tensor([4.0, 2.0]),
+        0.5,
+    )
+    pull_loss(z, zp, adv, lens, s).backward()
+    valid = (torch.arange(4)[None] < lens[:, None])[..., None]
+    grad = adv[:, None, None] * (z - zp).detach() / s**2 / lens[:, None, None] / 2 * valid
+    assert z.grad is not None
+    torch.testing.assert_close(z.grad, grad)

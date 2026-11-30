@@ -30,6 +30,7 @@ from training.args import RLArgs
 from training.eval.librispeech import MIN_FRAMES
 from training.modules.model import TrainableTTS
 from training.reward import Reward
+from training.rl import weight_noise
 
 
 def group_advantages(
@@ -116,15 +117,17 @@ class GaussianZRL:
         voice, nvf = voice[rows], nvf[rows]
         R = G + E
         max_frames = int(ra.max_sec * self.mimi.frame_rate)
-        eps = torch.randn(max_frames, R, fl.out_eos.in_features, device=device)
-        eps[:, G:] = 0  # anchor rows: clean rollouts
-        outs = model.generate(
-            toks,
-            [voice[b, : int(nvf[b])] for b in range(R)],
-            max_frames=max_frames,
-            temp=ra.temp,
-            z_noise=ra.sigma * eps,
-        )
+        voices = [voice[b, : int(nvf[b])] for b in range(R)]
+        if ra.weight_noise > 0:
+            outs, z_pert = weight_noise.rollouts(
+                model, toks, voices, G, ra.weight_noise, ra.weight_noise_chunk, max_frames, ra.temp
+            )
+        else:
+            eps = torch.randn(max_frames, R, fl.out_eos.in_features, device=device)
+            eps[:, G:] = 0  # anchor rows: clean rollouts
+            outs = model.generate(
+                toks, voices, max_frames=max_frames, temp=ra.temp, z_noise=ra.sigma * eps
+            )
         lens = [o.shape[0] for o in outs]
         keep = [b for b in range(R) if lens[b] >= MIN_FRAMES]
         stats = {
@@ -154,8 +157,14 @@ class GaussianZRL:
         )
         if hard:
             h = torch.tensor(hard, device=device)
-            adv = group_advantages(rew.to(device), L[h], torch.zeros_like(h))
-            e = eps[:T, kb[h]].transpose(0, 1)
-            loss = loss + ra.rl_weight * surrogate(z[h], e, adv, L[h], ra.sigma)
+            if ra.weight_noise > 0:  # one draw per rollout: every rollout weighs the same
+                adv = group_advantages(rew.to(device), torch.ones_like(L[h]), torch.zeros_like(h))
+                zp = z_pert[kb[h], :T]
+                rl = weight_noise.pull_loss(z[h], zp, adv, L[h], ra.weight_noise_s)
+            else:
+                adv = group_advantages(rew.to(device), L[h], torch.zeros_like(h))
+                e = eps[:T, kb[h]].transpose(0, 1)
+                rl = surrogate(z[h], e, adv, L[h], ra.sigma)
+            loss = loss + ra.rl_weight * rl
             stats.update(rl_reward=rew.mean(), rl_reward_sd=rew.std(unbiased=False))
         return loss, stats

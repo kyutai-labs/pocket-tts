@@ -129,6 +129,13 @@ class RLArgs:
     asr: str = "openai/whisper-large-v3-turbo"  # the Whisper checkpoint of the WER reward
     rl_weight: float = 2.668
     anchor_weight: float = 2.0
+    # Explore with noise on the backbone weights instead of on z (sigma is then unused): see
+    # training/rl/weight_noise.py. weight_noise = the noise std relative to each weight's RMS,
+    # weight_noise_s = the s of the loss, rollouts in chunks of weight_noise_chunk rows (each
+    # rollout holds its own copy of the backbone weights: memory grows with the chunk).
+    weight_noise: float = 0.0
+    weight_noise_s: float = 0.22
+    weight_noise_chunk: int = 32
 
 
 @dataclass

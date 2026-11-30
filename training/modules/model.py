@@ -285,6 +285,8 @@ class TrainableTTS(nn.Module):
             noise = temp**0.5 * torch.randn(B, self.ldim, device=device, dtype=z.dtype)
             if noises is not None:
                 noises.append(noise)
+            # Only the sampling head sees the noisy z. The EOS head below reads the
+            # clean z, so the policy noise never changes when a rollout stops.
             zh = z if z_noise is None else z + z_noise[t].to(z.dtype)
             latent = self.flow.decode(partial(fl.flow_net, zh), noise, n_steps)
             fired = (fl.out_eos(z).squeeze(-1) > eos_threshold) & (countdown < 0)

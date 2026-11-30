@@ -22,7 +22,7 @@ from pocket_tts.modules.stateful_module import init_states
 from training.args import ReflArgs
 from training.eval.librispeech import MIN_FRAMES
 from training.modules.model import TrainableTTS
-from training.reward.utmos_ctc import Rewards
+from training.reward.utmos_ctc import UtmosCtc
 
 
 def refl_loss(
@@ -32,7 +32,7 @@ def refl_loss(
     voice: torch.Tensor,  # [B, Tv, C] voice prompt latents
     num_voice_prompt_frames: torch.Tensor,  # [B]
     mask: torch.Tensor,  # [B, T] the real rows' valid frames
-    rewards: Rewards,
+    rewards: UtmosCtc,
     ra: ReflArgs,
 ) -> tuple[torch.Tensor | None, dict[str, torch.Tensor]]:
     """Roll out up to ra.rows scorable rows; return (weighted reward loss or None, stats)."""

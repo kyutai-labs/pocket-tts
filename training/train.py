@@ -42,7 +42,7 @@ from training.distributed import (
 )
 from training.modules.builders import build_models
 from training.modules.model import TrainableTTS
-from training.reward.utmos_ctc import Rewards
+from training.reward.utmos_ctc import UtmosCtc
 from training.reward.whisper_wer import WhisperWER
 from training.rl.gaussian_z_rl import GaussianZRL
 from training.rl.refl import refl_loss
@@ -221,7 +221,7 @@ def main(config_path: str):
     autocast = torch.autocast(
         device_type=device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"
     )
-    refl_rewards = Rewards(args.refl, device, mimi) if args.refl.enabled else None
+    refl_rewards = UtmosCtc(args.refl, device, mimi) if args.refl.enabled else None
     rl = None
     if args.rl.enabled:
         # Any other reward (audio, text) -> one number per rollout can go here.

@@ -19,7 +19,7 @@ from training.modules.utils import disable_grad, stamp_state_names
 UNSCORABLE = re.compile(r"[\d@/_#%$&+=*<>\\|~^]")
 
 
-class Rewards:
+class UtmosCtc:
     """The frozen scorers, and the Mimi that decodes the rollouts for them."""
 
     def __init__(self, ra: ReflArgs, device: torch.device, mimi: MimiModel):

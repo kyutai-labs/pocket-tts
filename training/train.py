@@ -42,8 +42,10 @@ from training.distributed import (
 )
 from training.modules.builders import build_models
 from training.modules.model import TrainableTTS
-from training.refl import Rewards, refl_loss
-from training.rl import GaussianZRL, WhisperWER
+from training.reward.utmos_ctc import Rewards
+from training.reward.whisper_wer import WhisperWER
+from training.rl.gaussian_z_rl import GaussianZRL
+from training.rl.refl import refl_loss
 from training.train_utils import (
     ProgressLog,
     _compile_models,

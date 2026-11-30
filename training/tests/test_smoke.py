@@ -39,7 +39,8 @@ from training.modules.builders import head_from_state
 from training.modules.model import TrainableTTS
 from training.modules.samplers import build_flow
 from training.modules.utils import dit_init, stamp_state_names
-from training.refl import Rewards, refl_loss
+from training.reward.utmos_ctc import Rewards
+from training.rl.refl import refl_loss
 from training.scripts.shrink_checkpoint import (
     low_rank_text_table,
     narrow_attention,

@@ -1,6 +1,6 @@
 import torch
 
-from training.rl import group_advantages, surrogate
+from training.rl.gaussian_z_rl import group_advantages, surrogate
 
 
 def test_surrogate_gradient_is_the_score_function():

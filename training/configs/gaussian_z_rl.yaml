@@ -1,6 +1,6 @@
-# Gaussian Z RL (training/rl.py, README "Reinforcement learning on z"): GRPO on the backbone
-# output of a 24-layer teacher, rewarded by minus the Whisper WER of its rollouts. The frozen
-# copy of the starting weights is the anchor's reference (distill_cfg_coef: its guided z).
+# Gaussian Z RL (training/rl/gaussian_z_rl.py, README "Reinforcement learning on z"): GRPO on the
+# backbone output of a 24-layer teacher, rewarded by minus the Whisper WER of its rollouts. The
+# frozen copy of the starting weights is the anchor's reference (distill_cfg_coef: its guided z).
 # Only the backbone trains; the sampler head, the EOS head and Mimi stay frozen.
 model_config: pocket_tts/config/english_2026-04_24l.yaml
 start_from_pretrained: true

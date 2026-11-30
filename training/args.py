@@ -83,7 +83,7 @@ class OptimArgs:
 
 @dataclass
 class ReflArgs:
-    """Reward fine-tuning (training/refl.py). Each step rolls out up to `rows` rows of the batch
+    """Reward fine-tuning (training/rl/refl.py). Each step rolls out up to `rows` rows of the batch
     without gradients, re-runs the backbone teacher-forced on the rollout with gradients,
     re-applies the sampler head on the rollout's own noise, decodes with the frozen Mimi decoder
     and backpropagates the rewards. The batch's usual loss (the distillation loss in a
@@ -108,10 +108,10 @@ class ReflArgs:
 
 @dataclass
 class RLArgs:
-    """Gaussian Z RL (training/rl.py): GRPO on the backbone output z. Each step rolls out `group`
-    samples of one text of `text_file` with one voice of the batch, the frozen heads reading
-    z + sigma * eps (one fresh eps per frame); the reward (rl.WhisperWER, any other function of
-    the audio and the text can replace it) is minus the Whisper WER of each rollout, standardised
+    """Gaussian Z RL (training/rl/gaussian_z_rl.py): GRPO on the backbone output z. Each step rolls
+    out `group` samples of one text of `text_file` with one voice of the batch, the frozen heads
+    reading z + sigma * eps (one fresh eps per frame); the reward (reward.WhisperWER, any other
+    function of the audio and the text can replace it) is minus the Whisper WER of each rollout, standardised
     within the group. The loss is
     rl_weight * policy-gradient surrogate + anchor_weight * anchor, where the anchor pulls z onto
     the frozen teacher's guidance-combined z (distill_cfg_coef) on every rolled-out row, plus

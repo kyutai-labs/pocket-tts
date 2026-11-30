@@ -3,9 +3,9 @@
 The policy is a Gaussian on z: the rollouts (no gradient) feed z_t + sigma * eps_t to the frozen
 sampler head, with one fresh eps_t per frame, and the sampled latent is fed back as usual. Each
 step rolls out `group` samples of one text with one voice; each rollout's decoded audio gets a
-reward (any function of the audio and the text, see `Reward`; `WhisperWER` is the one we used),
-standardised within the group. One teacher-forced backbone pass over the rollouts then gives z
-with gradients, and the policy gradient is the score function of N(z, sigma^2):
+reward (any function of the audio and the text, see `training/reward`; `WhisperWER` is the one we
+used), standardised within the group. One teacher-forced backbone pass over the rollouts then gives
+z with gradients, and the policy gradient is the score function of N(z, sigma^2):
 d log N(Z; z, sigma^2) / dz = eps / sigma at the rollout's Z = z + sigma * eps. No gradient goes
 through the head, the codec or the reward, so the reward needs not be differentiable.
 
@@ -19,10 +19,8 @@ is absorbed in anchor_weight.
 
 import random
 from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 
-import jiwer
 import torch
 import torch.nn.functional as F
 
@@ -31,6 +29,7 @@ from pocket_tts.modules.stateful_module import init_states
 from training.args import RLArgs
 from training.eval.librispeech import MIN_FRAMES
 from training.modules.model import TrainableTTS
+from training.reward import Reward
 
 
 def group_advantages(
@@ -83,50 +82,6 @@ def decode(mimi: MimiModel, lats: list[torch.Tensor], bs: int = 8) -> list[torch
         for k, i in enumerate(idx):
             wavs[i] = audio[k, 0, : len(lats[i]) * mimi.frame_size]
     return wavs
-
-
-# A reward maps the rollouts of one text (waveforms at the codec's sample rate) and that text to
-# one number per rollout, higher is better. Only its ranking within the group matters (the
-# rewards are standardised), and it is never differentiated.
-Reward = Callable[[list[torch.Tensor], str], torch.Tensor]
-
-
-class WhisperWER:
-    """Reward = minus the Whisper WER against the text, capped at 100%; an empty transcript is a
-    full error."""
-
-    def __init__(self, asr: str, sample_rate: int, device: torch.device):
-        import torchaudio
-        from transformers import pipeline
-        from whisper_normalizer.english import EnglishTextNormalizer
-
-        self.norm = EnglishTextNormalizer()
-        # English only, no timestamps: cheaper than the eval's long-form decoding.
-        self.asr = pipeline(
-            "automatic-speech-recognition", model=asr, device=device, torch_dtype=torch.float16
-        )
-        self.resample = partial(
-            torchaudio.functional.resample, orig_freq=sample_rate, new_freq=16000
-        )
-
-    def __call__(self, wavs: list[torch.Tensor], text: str) -> torch.Tensor:
-        ref = self.norm(text)
-        if not ref:  # nothing to recognise: no signal
-            return torch.zeros(len(wavs))
-        hyps = [
-            o["text"]
-            for o in self.asr(
-                [
-                    {"array": self.resample(w.float()).cpu().numpy(), "sampling_rate": 16000}
-                    for w in wavs
-                ],  # ty: ignore[invalid-argument-type]
-                batch_size=32,
-                generate_kwargs={"language": "en", "task": "transcribe", "max_new_tokens": 160},
-            )
-        ]
-        return -torch.tensor(
-            [min(1.0, jiwer.wer(ref, h)) if h else 1.0 for h in map(self.norm, hyps)]
-        )
 
 
 class GaussianZRL:

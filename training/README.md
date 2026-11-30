@@ -233,7 +233,7 @@ What to know before using it:
 ### Reinforcement learning on z
 
 `gaussian_z_rl.yaml` fine-tunes a trained 24-layer model to make fewer word errors on texts it
-finds hard, with GRPO on the backbone output z (`training/rl.py`):
+finds hard, with GRPO on the backbone output z (`training/rl/gaussian_z_rl.py`):
 
 - Rollouts: 64 samples of one text with one voice per step, at temperature 0.3 and CFG 1. The
   frozen sampler and EOS heads read `z_t + sigma * eps_t` instead of `z_t`, with one fresh `eps_t` per
@@ -242,7 +242,7 @@ finds hard, with GRPO on the backbone output z (`training/rl.py`):
   64 rollouts of the text. The method does not depend on this choice: a reward is any function
   of the rollouts' audio and the text that returns one number per rollout (higher is better),
   and it is never differentiated. To use another one, pass it to `GaussianZRL` in `train.py`
-  in place of `WhisperWER` (see `Reward` in `training/rl.py`).
+  in place of `WhisperWER` (see `Reward` in `training/reward`).
 - Loss: `rl_weight * RL + anchor_weight * anchor`. The RL term is the policy gradient of the
   Gaussian, computed on one teacher-forced backbone pass over the rollouts: its gradient with
   respect to `z_t` is `-A * eps_t / sigma`, averaged over frames and rollouts. No gradient goes

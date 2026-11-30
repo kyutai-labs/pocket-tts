@@ -15,14 +15,20 @@ rows of ordinary texts (no noise on z, no reward) that get only the anchor. Both
 Gaussians with the same sigma, so their KL is this squared distance summed over the D dimensions
 of z and divided by 2 sigma^2; we take the mean over dimensions, and the constant D / (2 sigma^2)
 is absorbed in anchor_weight.
+
+With `rl.weight_noise` > 0 the rollouts explore with noise on the backbone weights instead: each
+rollout runs its own perturbed copy of the backbone, whose output z' takes the place of
+z + sigma * eps above, and the loss is the same with eps = (z' - z) / sigma.
 """
 
+import contextlib
 import random
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+from torch import nn
 
 from pocket_tts.models.mimi import MimiModel
 from pocket_tts.modules.stateful_module import init_states
@@ -30,7 +36,6 @@ from training.args import RLArgs
 from training.eval.librispeech import MIN_FRAMES
 from training.modules.model import TrainableTTS
 from training.reward import Reward
-from training.rl import weight_noise
 
 
 def group_advantages(
@@ -64,6 +69,30 @@ def surrogate(
     valid = torch.arange(z.shape[1], device=z.device)[None] < lens[:, None]
     lp = (eps * z.float()).sum(-1) / sigma * valid
     return -(adv * lp.sum(1) / lens).mean()
+
+
+@contextlib.contextmanager
+def weight_noise(backbone: Sequence[nn.Module], frac: float, rows: int) -> Iterator[None]:
+    """Within `with`, row b of a batch of `rows` runs every Linear of `backbone` with its own
+    weight W + d[b]: d has std frac * RMS(W) and comes in mirrored pairs (row b and row
+    b + rows / 2 get +d and -d). frac 0: no noise."""
+    assert rows % 2 == 0 or not frac, "mirrored pairs need an even number of rows"
+    mods = [m for root in backbone for m in root.modules() if isinstance(m, nn.Linear)]
+    hooks = []
+    for m in mods if frac else []:
+        W = m.weight.detach().float()
+        e = torch.randn(rows // 2, *W.shape, device=W.device, dtype=torch.bfloat16)
+        d = frac * float(W.square().mean().sqrt()) * torch.cat([e, -e])  # [rows, out, in]
+        hooks.append(
+            m.register_forward_hook(
+                lambda _, i, o, d=d: o + torch.einsum("b...i,boi->b...o", i[0].to(d.dtype), d).to(o)
+            )
+        )
+    try:
+        yield
+    finally:
+        for h in hooks:
+            h.remove()
 
 
 @torch.no_grad()
@@ -118,13 +147,21 @@ class GaussianZRL:
         R = G + E
         max_frames = int(ra.max_sec * self.mimi.frame_rate)
         voices = [voice[b, : int(nvf[b])] for b in range(R)]
+        eps = torch.randn(max_frames, R, fl.out_eos.in_features, device=device)
+        eps[:, G:] = 0  # anchor rows: clean rollouts
         if ra.weight_noise > 0:
-            outs, z_pert = weight_noise.rollouts(
-                model, toks, voices, G, ra.weight_noise, ra.weight_noise_chunk, max_frames, ra.temp
-            )
+            # Each rollout holds its own copy of the backbone weights: the G rows go in chunks.
+            C = ra.weight_noise_chunk
+            backbone = [m for m in (fl.transformer, fl.input_linear, fl.z_proj) if m is not None]
+            outs, z_pert = [], []
+            for a, b in [(a, min(a + C, G)) for a in range(0, G, C)] + [(G, R)] * (E > 0):
+                zs: list[torch.Tensor] = []
+                with weight_noise(backbone, ra.weight_noise * (a < G), b - a):
+                    outs += model.generate(
+                        toks[a:b], voices[a:b], max_frames=max_frames, temp=ra.temp, z_log=zs
+                    )
+                z_pert += list(torch.stack(zs, 1).float())  # per row: [frames of the chunk, D]
         else:
-            eps = torch.randn(max_frames, R, fl.out_eos.in_features, device=device)
-            eps[:, G:] = 0  # anchor rows: clean rollouts
             outs = model.generate(
                 toks, voices, max_frames=max_frames, temp=ra.temp, z_noise=ra.sigma * eps
             )
@@ -157,14 +194,13 @@ class GaussianZRL:
         )
         if hard:
             h = torch.tensor(hard, device=device)
+            e, w = eps[:T, kb[h]].transpose(0, 1), L[h]
             if ra.weight_noise > 0:  # one draw per rollout: every rollout weighs the same
-                adv = group_advantages(rew.to(device), torch.ones_like(L[h]), torch.zeros_like(h))
-                zp = z_pert[kb[h], :T]
-                rl = weight_noise.pull_loss(z[h], zp, adv, L[h], ra.weight_noise_s)
-            else:
-                adv = group_advantages(rew.to(device), L[h], torch.zeros_like(h))
-                e = eps[:T, kb[h]].transpose(0, 1)
-                rl = surrogate(z[h], e, adv, L[h], ra.sigma)
-            loss = loss + ra.rl_weight * rl
+                zp = torch.stack(
+                    [F.pad(z_pert[b][: lens[b]], (0, 0, 0, T - lens[b])) for b in kb[h].tolist()]
+                )
+                e, w = (zp - z[h].detach().float()) / ra.sigma, torch.ones_like(w)
+            adv = group_advantages(rew.to(device), w, torch.zeros_like(h))
+            loss = loss + ra.rl_weight * surrogate(z[h], e, adv, L[h], ra.sigma)
             stats.update(rl_reward=rew.mean(), rl_reward_sd=rew.std(unbiased=False))
         return loss, stats

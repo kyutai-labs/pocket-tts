@@ -1,10 +1,11 @@
 # Gaussian Z RL (training/rl/gaussian_z_rl.py, README "Reinforcement learning on z"): GRPO on the
 # backbone output of a 24-layer teacher, rewarded by minus the Whisper WER of its rollouts. The
-# frozen copy of the starting weights is the anchor's reference (distill_cfg_coef: its guided z).
+# frozen copy of the starting weights is the anchor's reference. The rollouts explore with noise on
+# the backbone weights (rl.weight_noise).
 # Only the backbone trains; the sampler head, the EOS head and Mimi stay frozen.
 model_config: pocket_tts/config/english_2026-04_24l.yaml
 start_from_pretrained: true
-distill_cfg_coef: 2.0
+distill_cfg_coef: 1.0  # anchor on the starting model's own z; the released models run without CFG
 
 rl:
   enabled: true
@@ -12,10 +13,11 @@ rl:
   anchor_text_file: data/anchor_texts.txt  # ordinary texts, one per line
   anchor_rows: 8
   group: 64
-  sigma: 0.5546  # rl_reward_sd ~0.15 at the start with this model (see the README)
+  weight_noise: 0.21663  # noise std, relative to each weight's RMS
+  sigma: 0.0879  # with weight noise, only the scale of eps = (z' - z) / sigma
   temp: 0.3
   max_sec: 20.0
-  rl_weight: 2.668
+  rl_weight: 0.00826
   anchor_weight: 2.0
 
 # The manifest only provides the voices: one voice prompt per step for the RL group, and the
@@ -32,7 +34,8 @@ text_dropout: 0.0
 voice_dropout: 0.0
 
 optim:
-  type: adamw
+  type: muon  # AdamW at lr 2e-5 collapsed to very short rollouts from the released models
+  muon_lr: 1e-4
   lr: 2e-5
   weight_decay: 0.0
   max_norm: 5.0
@@ -40,7 +43,7 @@ optim:
   schedule: constant
 
 run_dir: runs/gaussian_z_rl
-max_steps: 2300  # ~4 h on one H100
+max_steps: 1150  # ~4 h on one H100
 compile: false
 sample_freq: 500
 ckpt_freq: 500

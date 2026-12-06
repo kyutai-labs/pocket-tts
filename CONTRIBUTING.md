@@ -100,7 +100,7 @@ Even if the PR is not accepted because we cannot maintain it, we can still add a
 We don't assign people to issues. Everyone is free to work on any issue they want,
 and free to open a PR to even propose an alternative implementation of a feature.
 
-We want to avoid the [Cookie licking problem](https://www.redhat.com/en/blog/dont-lick-cookie). The situation where a contributor answers an issue saying "I want to work on this issue" or "Can I work on this issue?" is not as polite as it might seem. While the intent is good, because obviously two people making the same pull request at the same time can lead to frustation, claiming an issue can have the following negative effects:
+We want to avoid the [Cookie licking problem](https://www.redhat.com/en/blog/dont-lick-cookie). The situation where a contributor answers an issue saying "I want to work on this issue" or "Can I work on this issue?" is not as polite as it might seem. While the intent is good, because obviously two people making the same pull request at the same time can lead to frustration, claiming an issue can have the following negative effects:
 * It puts pressure on the contributor to actually deliver something in a timely manner, which can lead to lower quality contributions or stress.
 * Sometimes, life happens, open source is not our only focus, and the contributor cannot work on the issue anymore. This can lead to the issue being blocked for a long time, which is bad for the project and creates frustration for contributors.
 * It can discourage other contributors to try different approaches to solve the same issue because they think someone else is already working on it, and they believe they should not "step on toes".

@@ -282,9 +282,21 @@ fn segments_from_boundaries(
         .collect()
 }
 
-/// The tokens of `text` without the first one, which carries the leading space marker.
-fn marker_tokens(tokenizer: &dyn TextTokenizer, text: &str) -> Result<Vec<u32>> {
-    Ok(tokenizer.encode(text)?.into_iter().skip(1).collect())
+/// The tokens of the punctuation marks, alone or merged with a closing quote or bracket: the
+/// English tokenizers have a single token for '."' and the Dutch one for ".'".
+fn marker_tokens(tokenizer: &dyn TextTokenizer, marks: &[&str]) -> Result<Vec<u32>> {
+    let mut tokens = Vec::new();
+    for mark in marks {
+        let closed = CLOSERS.chars().map(|closer| format!("{mark}{closer}"));
+        for piece in std::iter::once(mark.to_string()).chain(closed) {
+            for token in tokenizer.encode(&piece)? {
+                if tokenizer.decode(&[token])? == piece {
+                    tokens.push(token);
+                }
+            }
+        }
+    }
+    Ok(tokens)
 }
 
 pub fn split_into_best_sentences(
@@ -297,13 +309,13 @@ pub fn split_into_best_sentences(
     let text = text.trim();
     let tokens = tokenizer.encode(text)?;
 
-    let end_of_sentence_tokens = marker_tokens(tokenizer, ".!...?")?;
+    let end_of_sentence_tokens = marker_tokens(tokenizer, &[".", "!", "...", "?"])?;
     let sentence_boundaries =
         find_boundary_indices(&tokens, &end_of_sentence_tokens, Some(tokenizer))?;
     let sentences = segments_from_boundaries(&tokens, &sentence_boundaries, tokenizer)?;
 
     // Sub-split oversized sentences on commas, semicolons, and colons to prevent skipped words.
-    let fallback_tokens = marker_tokens(tokenizer, ",;:")?;
+    let fallback_tokens = marker_tokens(tokenizer, &[",", ";", ":"])?;
     let mut refined_segments = Vec::new();
     for (nb_tokens, sentence) in sentences {
         if nb_tokens <= max_tokens {
@@ -517,6 +529,31 @@ mod tests {
             split("He left. “Hi.” Bye.", 8),
             ["He left.", "“Hi.”", "Bye."]
         );
+    }
+
+    /// CharTokenizer with a single token for '."', as in the English tokenizers.
+    struct MergingTokenizer;
+
+    impl TextTokenizer for MergingTokenizer {
+        fn encode(&self, text: &str) -> Result<Vec<u32>> {
+            CharTokenizer.encode(&text.replace(".\"", "\u{e000}"))
+        }
+
+        fn decode(&self, tokens: &[u32]) -> Result<String> {
+            Ok(CharTokenizer.decode(tokens)?.replace('\u{e000}', ".\""))
+        }
+    }
+
+    #[test]
+    fn sentences_end_on_punctuation_merged_with_a_quote() {
+        let chunks = split_into_best_sentences(
+            &MergingTokenizer,
+            "He said \"Stop.\" Then he left.",
+            15,
+            &options(),
+        )
+        .unwrap();
+        assert_eq!(chunks, ["He said \"Stop.\"", "Then he left."]);
     }
 
     #[test]

@@ -454,6 +454,9 @@ def test_sentence_ending_on_an_abbreviation_still_splits(tokenizer: Tokenizer):
             ["A long first sentence goes right here.", "He said “Stop.”"],
         ),
         ("He said 'Stop.' Then he left.", 8, ["He said 'Stop.'", "Then he left."]),
+        # The tokenizer merges '."', '!"' and '?"' into one token.
+        ('He said "Stop." Then he left.', 8, ['He said "Stop."', "Then he left."]),
+        ('"Run!" "Why?" "Now."', 4, ['"Run!"', '"Why?"', '"Now."']),
         ("(quietly.) Okay then.", 4, ["(Quietly.)", "Okay then."]),
         ("He said (“Stop.”) Then he left.", 8, ["He said (“Stop.”)", "Then he left."]),
         (

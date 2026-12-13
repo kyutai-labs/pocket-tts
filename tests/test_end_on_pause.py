@@ -20,3 +20,21 @@ def test_end_on_pause_trims_fades_and_pads():
 def test_end_on_pause_silent_input_is_returned_whole():
     wav = torch.zeros(1, 100)
     assert end_on_pause(wav, SR).shape[-1] >= 100
+
+
+def test_end_on_pause_keeps_speech_in_partial_frame():
+    frame = SR // 50
+    length = frame + frame // 2
+    speech = torch.ones(1, length)
+    out = end_on_pause(speech, SR)
+    assert out.shape == (1, length + int(0.08 * SR))
+    assert torch.equal(out[:, : length - frame], speech[:, :-frame])
+    assert torch.allclose(out[0, length - frame : length], torch.linspace(1, 0, frame))
+    assert out[:, length:].count_nonzero() == 0
+
+
+def test_end_on_pause_trims_silent_partial_frame():
+    frame = SR // 50
+    speech = torch.ones(1, frame)
+    wav = torch.cat([speech, torch.zeros(1, frame // 2)], dim=-1)
+    assert torch.equal(end_on_pause(wav, SR), end_on_pause(speech, SR))

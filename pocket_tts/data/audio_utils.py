@@ -51,9 +51,13 @@ def end_on_pause(
     if n == 0:
         return wav
     rms = wav[..., : n * frame].reshape(-1, n, frame).square().mean(dim=(0, 2)).sqrt()
+    if n * frame < wav.shape[-1]:
+        # Measure a short final frame over its actual samples, without zero padding.
+        tail_rms = wav[..., n * frame :].square().mean().sqrt()
+        rms = torch.cat([rms, tail_rms.reshape(1)])
     db = 20 * torch.log10(rms + 1e-12)
     loud = torch.nonzero(db > db.max() - floor_db).flatten()
-    end = (int(loud[-1]) + 1) * frame
+    end = min((int(loud[-1]) + 1) * frame, wav.shape[-1])
     wav = wav[..., :end].clone()
     fade = min(int(fade_sec * sample_rate), end)
     wav[..., end - fade :] *= torch.linspace(1, 0, fade, device=wav.device, dtype=wav.dtype)

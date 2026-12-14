@@ -90,7 +90,9 @@ class StreamingWAVWriter:
 
     def write_pcm_data(self, audio_chunk: torch.Tensor):
         """Write PCM data using wave module."""
-        # Convert to int16 PCM bytes
+        # Half precision rounds 32767 up to 32768, so positive peaks wrap to -32768.
+        if audio_chunk.dtype in (torch.float16, torch.bfloat16):
+            audio_chunk = audio_chunk.float()
         chunk_int16 = (audio_chunk.clamp(-1, 1) * 32767).short()
         chunk_bytes = chunk_int16.detach().cpu().numpy().tobytes()
 

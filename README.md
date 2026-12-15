@@ -521,6 +521,7 @@ Want your model here? Head to the [training Readme](https://github.com/kyutai-la
 - [Animama](https://github.com/raymond-van/animama) by @raymond-van - Open-source AI companion desktop app (macOS, Windows) with a 3D VRM avatar. Pocket TTS is its free built-in voice, running on device, with optional voice cloning.
 - [AndroidPockeTTS](https://github.com/bioluminesceme/AndroidPockeTTS) by @bioluminesceme - Android TTS app. Comes with the 15 Kyutai voices built in. It reads EPUB, DOCX and TXT documents (with chapter detection) and is fully offline. Uses the Pocket TTS Rust runtime on your phone's CPU, with an option in settings for older hardware. The app code is fully AI-generated.
 - [Edgi](https://play.google.com/store/apps/details?id=com.edgi.app&utm_source=pocket_tts_readme&utm_medium=github&utm_campaign=projects_using) by @a8nova - Free Android app that runs Pocket TTS fully offline on the phone's GPU, no cloud and no account, next to other on-device models (chat, speech to text, music). Pocket TTS runs on [adreno-llms](https://github.com/a8nova/adreno-llms/tree/main/src/models/pocket-tts), an open-source C++/OpenCL port (FlowLM backbone, flow-matching denoiser and Mimi decoder) tuned for Qualcomm Adreno GPUs and bit-exact against the fp32 reference.
+- [Sophia // Super 8](https://github.com/lucky-edgelord/sophia-super8-ai) by @lucky-edgelord - A fully offline talking-head chat app styled like a Super 8 projector. Pocket TTS runs in the browser through ONNX Runtime Web, with lip-synced video and a tiny local language model.
 
 
 ## Prohibited use

@@ -166,9 +166,10 @@ def stream_audio_chunks(
     elif is_file_like(path):
         f = path
     else:
-        f = open(path, "wb")  # noqa: SIM115  -- closed by the `with f:` below
+        f = open(path, "wb")  # noqa: SIM115  -- closed by the context manager below
 
-    with f:
+    # Finalize the WAV, but leave the process-wide stdout available to its caller.
+    with nullcontext(f) if path == "-" else f:
         if path is not None:
             assert not isinstance(f, nullcontext)
             writer = StreamingWAVWriter(f, sample_rate)

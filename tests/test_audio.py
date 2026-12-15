@@ -1,4 +1,6 @@
+import io
 import struct
+import sys
 import wave
 from collections.abc import Iterator
 from pathlib import Path
@@ -9,6 +11,18 @@ import soundfile as sf
 import torch
 
 from pocket_tts.data.audio import audio_read, stream_audio_chunks
+
+
+def test_stream_audio_chunks_keeps_stdout_open(monkeypatch: pytest.MonkeyPatch):
+    stdout = io.TextIOWrapper(io.BytesIO())
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stdout", stdout)
+        stream_audio_chunks("-", iter([torch.zeros(24000)]), sample_rate=24000)
+
+    assert not stdout.closed
+    stdout.buffer.seek(0)
+    with wave.open(stdout.buffer, "rb") as wav_file:
+        assert wav_file.getnframes() == 28800
 
 
 def test_stream_audio_chunks_patches_seekable_wav_header(tmp_path: Path):

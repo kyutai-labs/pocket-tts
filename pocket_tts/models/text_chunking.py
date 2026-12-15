@@ -73,9 +73,7 @@ def _ensure_terminal_punctuation(text: str) -> str:
     or repeated. Text that already ends with one, possibly followed by closing
     quotes or brackets, is left alone. A trailing comma, colon or dash is
     replaced by a period. Anything else gets a period appended after the
-    closing quote or bracket: the sentence splitter only recognizes a bare
-    period token, and a quote left alone after a period would become a chunk
-    of its own.
+    closing quote or bracket.
     """
     core = text.rstrip(_CLOSERS + " ")
     closers = text[len(core) :].strip()
@@ -175,6 +173,13 @@ def _find_boundary_indices(
     return indices
 
 
+def _marker_tokens(tokenizer: Tokenizer, marks: tuple[str, ...]) -> list[int]:
+    """The tokens of the punctuation marks, alone or merged with a closing quote or bracket:
+    the English tokenizers have a single token for '."' and the Dutch one for ".'"."""
+    pieces = [mark + closer for mark in marks for closer in ("", *_CLOSERS)]
+    return [t for p in pieces for t in tokenizer.encode(p) if tokenizer.decode([t]) == p]
+
+
 def _segments_from_boundaries(
     list_of_tokens: list[int], boundary_indices: list[int], tokenizer: Tokenizer
 ) -> list[tuple[int, str]]:
@@ -210,7 +215,7 @@ def split_into_best_sentences(
     tokens = tokenizer(text_to_generate)
     list_of_tokens = tokens[0].tolist()
 
-    _, *end_of_sentence_tokens = tokenizer(".!...?")[0].tolist()
+    end_of_sentence_tokens = _marker_tokens(tokenizer, (".", "!", "...", "?"))
     sentence_boundaries = _find_boundary_indices(
         list_of_tokens, end_of_sentence_tokens, tokenizer, skip_inner_punctuation=True
     )
@@ -219,7 +224,7 @@ def split_into_best_sentences(
     )
 
     # Sub-split oversized sentences on commas, semicolons, and colons to prevent skipped words
-    _, *fallback_tokens = tokenizer(",;:")[0].tolist()
+    fallback_tokens = _marker_tokens(tokenizer, (",", ";", ":"))
     refined_segments = []
     for nb_tokens, text in nb_tokens_and_sentences:
         if nb_tokens <= max_tokens:

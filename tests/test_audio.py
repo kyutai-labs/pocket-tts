@@ -1,3 +1,4 @@
+import struct
 import wave
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,6 +20,17 @@ def test_stream_audio_chunks_patches_seekable_wav_header(tmp_path: Path):
     with wave.open(str(output_file), "rb") as wav_file:
         assert wav_file.getframerate() == 24000
         assert wav_file.getnframes() == 28800
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float32])
+def test_stream_audio_chunks_preserves_full_scale_peaks(tmp_path: Path, dtype: torch.dtype):
+    output_file = tmp_path / "peaks.wav"
+    samples = torch.tensor([-1.5, -1.0, 0.0, 1.0, 1.5], dtype=dtype)
+
+    stream_audio_chunks(output_file, iter([samples]), sample_rate=24000)
+
+    with wave.open(str(output_file), "rb") as wav_file:
+        assert struct.unpack("<5h", wav_file.readframes(5)) == (-32767, -32767, 0, 32767, 32767)
 
 
 def test_audio_read_uses_soundfile_for_8_bit_wav(tmp_path: Path):

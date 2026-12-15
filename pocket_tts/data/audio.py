@@ -27,7 +27,12 @@ def audio_read(filepath: str | Path) -> tuple[torch.Tensor, int]:
 
     if filepath.suffix.lower() == ".wav":
         # Use built-in wave module for WAV files
-        with wave.open(str(filepath), "rb") as wav_file:
+        try:
+            wav_file = wave.open(str(filepath), "rb")  # noqa: SIM115  -- closed by the `with` below
+        except wave.Error:
+            # wave only opens PCM: not float or mu-law, nor WAVE_FORMAT_EXTENSIBLE before 3.12.
+            return _audio_read_with_soundfile(filepath)
+        with wav_file:
             sample_rate = wav_file.getframerate()
             n_channels = wav_file.getnchannels()
             sample_width = wav_file.getsampwidth()

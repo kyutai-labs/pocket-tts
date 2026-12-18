@@ -1,5 +1,6 @@
 import logging
 from collections.abc import Callable
+from typing import Protocol, cast
 
 import sentencepiece
 import tokenizers
@@ -46,6 +47,20 @@ class SentencePieceTokenizer:
         return torch.tensor(self.encode(text))[None, :]
 
 
+class _Encoder(Protocol):
+    def encode(self, sequence: str, /) -> tokenizers.Encoding: ...
+    def decode(self, ids: list[int], /) -> str: ...
+    def get_vocab_size(self) -> int: ...
+
+
+def _compile(tokenizer: tokenizers.Tokenizer) -> _Encoder:
+    """tokenizers>=1.0 splits `Tokenizer` into a builder and the `CompiledTokenizer`
+    that `compile()` returns, which is the one with encode/decode/get_vocab_size.
+    Older versions encode with the `Tokenizer` itself."""
+    compile_ = getattr(tokenizer, "compile", None)
+    return compile_() if compile_ is not None else cast(_Encoder, tokenizer)
+
+
 class JsonTokenizer:
     """A `tokenizer.json` (HuggingFace tokenizers) holding the same vocabulary.
 
@@ -57,7 +72,8 @@ class JsonTokenizer:
     def __init__(self, nbins: int, tokenizer_path: str):
         logger.info("Loading tokenizers json from %s", tokenizer_path)
         local_path = download_if_necessary(tokenizer_path)
-        self.tokenizer = tokenizers.Tokenizer.from_file(str(local_path))
+        self._builder = tokenizers.Tokenizer.from_file(str(local_path))
+        self.tokenizer = _compile(self._builder)
         vocab_size = self.tokenizer.get_vocab_size()
         assert nbins == vocab_size, (
             f"tokenizer has vocab size={vocab_size} but nbins={nbins} was specified"
@@ -70,7 +86,7 @@ class JsonTokenizer:
         return self.tokenizer.decode(tokens)
 
     def serialize(self) -> tuple[str, bytes]:
-        return "tokenizers", self.tokenizer.to_str().encode()
+        return "tokenizers", self._builder.to_str().encode()
 
     def __call__(self, text: str) -> torch.Tensor:
         return torch.tensor(self.encode(text))[None, :]
@@ -82,7 +98,7 @@ Tokenizer = SentencePieceTokenizer | JsonTokenizer
 def encoder_from_serialized(kind: str, payload: bytes) -> Callable[[str], list[int]]:
     """Rebuild just the text -> ids function in a worker process."""
     if kind == "tokenizers":
-        tokenizer = tokenizers.Tokenizer.from_str(payload.decode())
+        tokenizer = _compile(tokenizers.Tokenizer.from_str(payload.decode()))
         return lambda text: tokenizer.encode(text).ids
     sp = sentencepiece.SentencePieceProcessor()
     sp.load_from_serialized_proto(payload)

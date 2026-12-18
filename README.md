@@ -31,6 +31,7 @@ Additional languages may be added in the future.
 * [Pocket TTS: a high-quality TTS with voice cloning that runs on CPU](https://kyutai.org/blog/2026-01-13-pocket-tts) (January 2026)
 * [Building a Pocket TTS with a drifting objective](https://kyutai.org/blog/2026-09-28-pocket-tts-drifting) (September 2026)
 * [The tiny TTS was actually 10x too big](https://kyutai.org/blog/2026-10-20-pocket-tts-small) (October 2026)
+* [Reinforcement learning without knowing the log probability](https://kyutai.org/blog/2026-12-04-pocket-tts-rl) (December 2026)
 
 ## Trying it from the website, without installing anything
 

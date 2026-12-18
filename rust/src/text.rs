@@ -463,6 +463,16 @@ mod tests {
         );
     }
 
+    #[test]
+    fn october_english_models_normalize_smart_quotes() {
+        for language in ["english", "english_2026-10"] {
+            let (config, _) = crate::config::Config::load(Some(language), None).unwrap();
+            let options = TextOptions::from_config(&config);
+            let (text, _) = prepare_text_prompt("Grok’s “spicy mode”.", &options).unwrap();
+            assert_eq!(text, "Grok's \"spicy mode\".", "{language}");
+        }
+    }
+
     // The expected values are what the Python implementation returns with the same tokenizer,
     // whose decoded segments keep their leading space (hence the double spaces).
     #[test]

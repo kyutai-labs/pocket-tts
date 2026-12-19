@@ -46,6 +46,19 @@ class SentencePieceTokenizer:
         return torch.tensor(self.encode(text))[None, :]
 
 
+def _compile_tokenizer(tokenizer: tokenizers.Tokenizer) -> tokenizers.Tokenizer:
+    """Compile the tokenizer when the installed `tokenizers` requires it.
+
+    Since tokenizers 1.0, `encode`/`decode`/`get_vocab_size` live on the
+    `CompiledTokenizer` returned by `Tokenizer.compile()` instead of on
+    `Tokenizer` itself.
+    """
+    compile_fn = getattr(tokenizer, "compile", None)
+    if compile_fn is None:
+        return tokenizer
+    return compile_fn()
+
+
 class JsonTokenizer:
     """A `tokenizer.json` (HuggingFace tokenizers) holding the same vocabulary.
 
@@ -58,16 +71,17 @@ class JsonTokenizer:
         logger.info("Loading tokenizers json from %s", tokenizer_path)
         local_path = download_if_necessary(tokenizer_path)
         self.tokenizer = tokenizers.Tokenizer.from_file(str(local_path))
-        vocab_size = self.tokenizer.get_vocab_size()
+        self._encoder = _compile_tokenizer(self.tokenizer)
+        vocab_size = self._encoder.get_vocab_size()
         assert nbins == vocab_size, (
             f"tokenizer has vocab size={vocab_size} but nbins={nbins} was specified"
         )
 
     def encode(self, text: str) -> list[int]:
-        return self.tokenizer.encode(text).ids
+        return self._encoder.encode(text).ids
 
     def decode(self, tokens: list[int]) -> str:
-        return self.tokenizer.decode(tokens)
+        return self._encoder.decode(tokens)
 
     def serialize(self) -> tuple[str, bytes]:
         return "tokenizers", self.tokenizer.to_str().encode()
@@ -82,7 +96,7 @@ Tokenizer = SentencePieceTokenizer | JsonTokenizer
 def encoder_from_serialized(kind: str, payload: bytes) -> Callable[[str], list[int]]:
     """Rebuild just the text -> ids function in a worker process."""
     if kind == "tokenizers":
-        tokenizer = tokenizers.Tokenizer.from_str(payload.decode())
+        tokenizer = _compile_tokenizer(tokenizers.Tokenizer.from_str(payload.decode()))
         return lambda text: tokenizer.encode(text).ids
     sp = sentencepiece.SentencePieceProcessor()
     sp.load_from_serialized_proto(payload)

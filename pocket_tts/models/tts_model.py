@@ -853,7 +853,7 @@ class TTSModel(nn.Module):
         decoder_thread.start()
 
         # Generate latents and add them to queue (decoder processes them in parallel)
-        self._generate(
+        generation_thread = self._generate(
             model_state=model_state,
             prepared=prepared,
             max_gen_len=max_gen_len,
@@ -867,25 +867,30 @@ class TTSModel(nn.Module):
 
         # Stream audio chunks as they become available
         total_generated_samples = 0
-        while True:
-            result = result_queue.get()
-            if result[0] == "chunk":
-                # Audio chunk available immediately for streaming/playback
-                audio_chunk = result[1]
-                total_generated_samples += audio_chunk.shape[-1]
-                yield audio_chunk[0, 0]  # Remove batch, channel
-            elif result[0] == "done":
-                # Generation complete
-                break
-            elif result[0] == "error":
-                # Wait for decoder thread to finish cleanly before propagating error
-                with display_execution_time("Waiting for mimi decoder to finish"):
-                    decoder_thread.join()
-                # Propagate error
-                raise result[1]
-
-        # Wait for decoder thread to finish cleanly
-        with display_execution_time("Waiting for mimi decoder to finish"):
+        finished = False
+        try:
+            while True:
+                result = result_queue.get()
+                if result[0] == "chunk":
+                    # Audio chunk available immediately for streaming/playback
+                    audio_chunk = result[1]
+                    total_generated_samples += audio_chunk.shape[-1]
+                    yield audio_chunk[0, 0]  # Remove batch, channel
+                elif result[0] == "done":
+                    # Generation complete
+                    finished = True
+                    break
+                elif result[0] == "error":
+                    # Propagate error (the finally below waits for both threads)
+                    raise result[1]
+        finally:
+            # Also runs when the consumer stops iterating early (generator closed): stop the
+            # generation instead of finishing it for nobody, and wait for the model to be free.
+            # A normal chunk completion must leave the shared stop event alone: the next chunk
+            # of the same text runs with the same event.
+            if not finished:
+                stop.set()
+            generation_thread.join()
             decoder_thread.join()
 
         # Print timing information
@@ -914,7 +919,7 @@ class TTSModel(nn.Module):
         stop: threading.Event,
         latents_out: list[torch.Tensor] | None = None,
         forced_latents: torch.Tensor | None = None,
-    ):
+    ) -> threading.Thread:
         token_count = prepared.shape[1]
         n_forced = 0 if forced_latents is None else forced_latents.shape[1]
         current_end = self._flow_lm_current_end(model_state)
@@ -960,6 +965,7 @@ class TTSModel(nn.Module):
 
         generation_thread = threading.Thread(target=run_generation, daemon=True)
         generation_thread.start()
+        return generation_thread
 
     @torch.no_grad
     def _autoregressive_generation(

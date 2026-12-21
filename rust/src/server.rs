@@ -9,16 +9,22 @@ use crate::model::{TtsModel, VoiceState};
 use anyhow::Result;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{FromRequest, Multipart, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request, State};
+use axum::handler::Handler;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Voices requested by URL keep their state, as `lru_cache(maxsize=2)` does in Python.
 const VOICE_CACHE_SIZE: usize = 2;
+
+/// The largest `/tts` request accepted. axum's default of 2 MB refused uploads that the Python
+/// server takes: a voice exported by `export-voice` (6 MB for the English model, up to about
+/// 75 MB for a 30 s prompt on the 24-layer models) or a WAV of more than ~11 s at 48 kHz stereo.
+const MAX_TTS_REQUEST_SIZE: usize = 128 * 1024 * 1024;
 
 struct App<Q: CpuBackend> {
     model: TtsModel<Q>,
@@ -61,7 +67,7 @@ where
     let router = Router::new()
         .route("/", get(root::<Q>))
         .route("/health", get(health))
-        .route("/tts", post(text_to_speech::<Q>))
+        .route("/tts", tts_route(text_to_speech::<Q>))
         .layer(cors)
         .with_state(app);
 
@@ -81,6 +87,16 @@ where
         })
         .await?;
     Ok(())
+}
+
+/// `POST /tts`, whose handler reads the whole request, uploaded voice included.
+fn tts_route<H, T, S>(handler: H) -> MethodRouter<S>
+where
+    H: Handler<T, S>,
+    T: 'static,
+    S: Clone + Send + Sync + 'static,
+{
+    post(handler).layer(DefaultBodyLimit::max(MAX_TTS_REQUEST_SIZE))
 }
 
 async fn root<Q: CpuBackend>(State(app): State<Shared<Q>>) -> Html<String>
@@ -322,4 +338,55 @@ fn cached_voice<Q: CpuBackend>(app: &App<Q>, voice_url: &str) -> Result<Arc<Voic
 fn internal_error(e: impl std::fmt::Display) -> Response {
     log::error!("{e:#}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn voice_wav_size(request: Request) -> Response {
+        match read_form(request).await {
+            Ok(form) => form
+                .voice_wav
+                .map_or(0, |(_, data)| data.len())
+                .to_string()
+                .into_response(),
+            Err(response) => response,
+        }
+    }
+
+    #[tokio::test]
+    async fn tts_reads_a_voice_upload_larger_than_axums_default_limit() {
+        let router = Router::new().route("/tts", tts_route(voice_wav_size));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        // The size of the English model's exported `alba` voice.
+        let voice = vec![0u8; 6_244_152];
+        let boundary = "pocket-tts-test-boundary";
+        let mut body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\nHello world.\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"voice_wav\"; \
+             filename=\"alba.safetensors\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(&voice);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/tts"))
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.text().await.unwrap(), voice.len().to_string());
+    }
 }

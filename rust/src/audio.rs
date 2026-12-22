@@ -86,20 +86,20 @@ pub fn audio_read(path: &Path) -> Result<(Vec<f32>, u32)> {
 pub fn end_on_pause(wav: &[f32], sample_rate: usize) -> Vec<f32> {
     let (pause_sec, fade_sec, floor_db) = (0.08, 0.02, 35.0f32);
     let frame = ((0.02 * sample_rate as f64) as usize).max(1);
-    let n = wav.len() / frame;
-    if n == 0 {
+    if wav.len() < frame {
         return wav.to_vec();
     }
-    let db: Vec<f32> = wav[..n * frame]
-        .chunks_exact(frame)
+    // A short final frame is measured over its actual samples, without zero padding.
+    let db: Vec<f32> = wav
+        .chunks(frame)
         .map(|chunk| {
-            let rms = (chunk.iter().map(|v| v * v).sum::<f32>() / frame as f32).sqrt();
+            let rms = (chunk.iter().map(|v| v * v).sum::<f32>() / chunk.len() as f32).sqrt();
             20.0 * (rms + 1e-12).log10()
         })
         .collect();
     let max_db = db.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let last_loud = db.iter().rposition(|&d| d > max_db - floor_db).unwrap_or(0);
-    let end = (last_loud + 1) * frame;
+    let end = ((last_loud + 1) * frame).min(wav.len());
     let mut out = wav[..end].to_vec();
     let fade = ((fade_sec * sample_rate as f64) as usize).min(end);
     for i in 0..fade {
@@ -309,6 +309,23 @@ mod tests {
         assert_eq!(out[0], 0.5);
         assert_eq!(out[499], 0.0);
         assert!(out[500..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn end_on_pause_keeps_speech_in_a_partial_frame() {
+        let out = end_on_pause(&[1.0; 30], 1000);
+        assert_eq!(out.len(), 30 + 80);
+        assert!(out[..=10].iter().all(|&v| v == 1.0));
+        assert!(out[11..29].iter().all(|&v| v > 0.0 && v < 1.0));
+        assert!(out[29..].iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn end_on_pause_trims_a_silent_partial_frame() {
+        let mut wav = vec![1.0f32; 20];
+        let trimmed = end_on_pause(&wav, 1000);
+        wav.extend([0.0; 10]);
+        assert_eq!(end_on_pause(&wav, 1000), trimmed);
     }
 
     #[test]

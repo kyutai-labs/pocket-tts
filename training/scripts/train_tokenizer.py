@@ -91,7 +91,15 @@ def main(
     )
     sp = spm.SentencePieceProcessor(model_file=output_prefix + ".model")
     print(f"wrote {output_prefix}.model (vocab {sp.get_piece_size()})")
-    print(f"convert it with: python -m training.scripts.convert_tokenizer {output_prefix}.model")
+    if model_type == "char":
+        print("use the model directly with these lookup_table settings:")
+        print("  tokenizer: sentencepiece")
+        print(f"  tokenizer_path: {output_prefix}.model")
+        print(f"  n_bins: {sp.get_piece_size()}")
+    else:
+        print(
+            f"convert it with: python -m training.scripts.convert_tokenizer {output_prefix}.model"
+        )
 
 
 if __name__ == "__main__":

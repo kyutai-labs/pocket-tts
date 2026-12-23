@@ -563,6 +563,22 @@ def test_train_tokenizer(tmp_path: Path):
     assert sp.encode("hello world") != []
 
 
+def test_train_tokenizer_char(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    from training.scripts.train_tokenizer import main
+
+    corpus = tmp_path / "text.txt"
+    corpus.write_text("hello world", encoding="utf-8")
+    prefix = tmp_path / "tok"
+    main(str(prefix), [corpus], model_type="char")
+
+    output = capsys.readouterr().out
+    assert "convert_tokenizer" not in output
+    assert "tokenizer: sentencepiece" in output
+    assert f"tokenizer_path: {prefix}.model" in output
+    sp = spm.SentencePieceProcessor(model_file=str(prefix) + ".model")
+    assert f"n_bins: {sp.get_piece_size()}" in output
+
+
 def test_grad_accum_matches_big_batch():
     """Two accumulated micro-batches produce the same grads as one batch of both."""
     torch.manual_seed(0)

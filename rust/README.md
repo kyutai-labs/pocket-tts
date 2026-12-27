@@ -19,6 +19,9 @@ not.
 
 ## Differences with the Python CLI
 
+- Use `generate --line-pause-ms 250` to read nonempty lines separately with a quarter second of silence
+  between them. By default, line breaks are treated as spaces.
+
 - Runs on the CPU only (`--device cpu`), and `--quantize` uses xn's int8 weights.
 
 - `serve --reload` is accepted and ignored. The server answers `/`, `/health` and `/tts` as the

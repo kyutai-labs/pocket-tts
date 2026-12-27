@@ -1,5 +1,5 @@
 //! `pocket-tts` without Python: the `generate`, `serve` and `export-voice` commands of the
-//! Python package's CLI (`pocket_tts/main.py`), with the same options and defaults.
+//! Python package's CLI (`pocket_tts/main.py`), with the same defaults.
 
 mod audio;
 mod config;
@@ -86,6 +86,9 @@ struct GenerateArgs {
     /// Text to generate
     #[arg(long)]
     text: Option<String>,
+    /// Milliseconds of silence between nonempty lines. Zero reads the input as a single prompt.
+    #[arg(long, default_value_t = 0)]
+    line_pause_ms: u16,
     /// Path to audio conditioning file (voice to clone). Defaults to a built-in voice chosen from
     /// the language: 'giovanni' for italian, 'lola' for spanish, 'juergen' for german, 'rafael'
     /// for portuguese, 'estelle' for french, 'alba' otherwise. With the config or checkpoint
@@ -243,6 +246,27 @@ fn generate(args: GenerateArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+impl GenerateArgs {
+    fn for_each_prompt<'a>(
+        &self,
+        text: &'a str,
+        sample_rate: usize,
+        mut generate: impl FnMut(&'a str, usize) -> Result<()>,
+    ) -> Result<()> {
+        if self.line_pause_ms == 0 {
+            return generate(text, 0);
+        }
+
+        let pause = sample_rate * usize::from(self.line_pause_ms) / 1000;
+        let mut silence = 0;
+        for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+            generate(line, silence)?;
+            silence = pause;
+        }
+        Ok(())
+    }
+}
+
 fn generate_with<Q: CpuBackend>(
     args: &GenerateArgs,
     text: &str,
@@ -261,17 +285,20 @@ fn generate_with<Q: CpuBackend>(
     let (sink, seekable) = audio::open_output(&args.output_path)?;
     let mut writer = audio::StreamingWavWriter::new(sink, model.sample_rate() as u32, seekable);
     writer.write_header_initial()?;
-    {
+    args.for_each_prompt(text, model.sample_rate(), |prompt, silence| {
+        if silence > 0 {
+            writer.write_pcm(&vec![0.0; silence])?;
+        }
         let mut on_chunk = |pcm: &[f32]| -> Result<()> { Ok(writer.write_pcm(pcm)?) };
         model.generate_audio_stream(
             &voice,
-            text,
+            prompt,
             args.max_tokens,
             args.frames_after_eos,
             &AtomicBool::new(false),
             &mut on_chunk,
-        )?;
-    }
+        )
+    })?;
     writer.finalize()?;
     Ok(())
 }
@@ -318,4 +345,32 @@ fn export_voice(args: ExportVoiceArgs) -> Result<ExitCode> {
     let voice = model.get_state_for_audio_prompt(&args.audio_path, true)?;
     voice.export(std::path::Path::new(&args.export_path))?;
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_pauses_are_opt_in_and_only_between_nonempty_lines() -> Result<()> {
+        let text = "  Red\r\n\r\n  Blue\n Green \n";
+        let prompts = |args: &[&str]| -> Result<Vec<(&str, usize)>> {
+            let Command::Generate(options) = Cli::try_parse_from(args)?.command else {
+                unreachable!()
+            };
+            let mut prompts = Vec::new();
+            options.for_each_prompt(text, 24_000, |line, silence| {
+                prompts.push((line, silence));
+                Ok(())
+            })?;
+            Ok(prompts)
+        };
+
+        assert_eq!(prompts(&["pocket-tts", "generate"])?, [(text, 0)]);
+        assert_eq!(
+            prompts(&["pocket-tts", "generate", "--line-pause-ms", "250"])?,
+            [("Red", 0), ("Blue", 6000), ("Green", 6000)]
+        );
+        Ok(())
+    }
 }

@@ -87,14 +87,23 @@ fn drop_punctuation_after_sentence_end(text: &str) -> String {
 pub fn prepare_text_prompt(text: &str, options: &TextOptions) -> Result<(String, usize)> {
     let mut text = text.trim().to_string();
     if !options.replace_characters.is_empty() {
-        let translated: String = text
-            .chars()
-            .map(|c| match options.replace_characters.get(&c) {
-                Some(replacement) => replacement.clone(),
-                None => c.to_string(),
-            })
-            .collect();
-        text = drop_punctuation_after_sentence_end(&collapse_whitespace(&translated));
+        // A comma written right after a period belongs to an abbreviation ("5 p.m., and"): tidy
+        // each side of it on its own.
+        let mut tidied = String::with_capacity(text.len());
+        let mut part = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match options.replace_characters.get(&c) {
+                Some(replacement) => part.push_str(replacement),
+                None => part.push(c),
+            }
+            let next = chars.peek();
+            if next.is_none() || (c == '.' && matches!(next, Some(',' | ';' | ':'))) {
+                tidied.push_str(&drop_punctuation_after_sentence_end(&part));
+                part.clear();
+            }
+        }
+        text = collapse_whitespace(&tidied);
     }
     if text.is_empty() {
         bail!("Text prompt cannot be empty")
@@ -143,8 +152,8 @@ const OPENERS: &str = "\"'\u{201c}\u{2018}([\u{ab}";
 /// The model is trained on sentences that end with a period, a question mark or an exclamation
 /// mark. Without one, the last word is often mispronounced or repeated. Text that already ends
 /// with one, possibly followed by closing quotes or brackets, is left alone. A trailing comma,
-/// colon or dash is replaced by a period. Anything else gets a period appended after the closing
-/// quote or bracket.
+/// colon or dash is replaced by a period, unless it follows a sentence mark already ("5 p.m.,").
+/// Anything else gets a period appended after the closing quote or bracket.
 fn ensure_terminal_punctuation(text: &str) -> String {
     let core = text.trim_end_matches(|c| CLOSERS.contains(c) || c == ' ');
     let closers = text[core.len()..].trim();
@@ -153,7 +162,11 @@ fn ensure_terminal_punctuation(text: &str) -> String {
         Some(last) if TERMINAL_PUNCTUATION.contains(last) => text.to_string(),
         Some(last) if WEAK_PUNCTUATION.contains(last) => {
             let core = core.trim_end_matches(|c| WEAK_PUNCTUATION.contains(c) || c == ' ');
-            format!("{core}.{closers}")
+            let ends_sentence = core
+                .trim_end_matches(|c| CLOSERS.contains(c))
+                .ends_with(|c| TERMINAL_PUNCTUATION.contains(c));
+            let period = if ends_sentence { "" } else { "." };
+            format!("{core}{period}{closers}")
         }
         Some(_) => format!("{text}."),
     }
@@ -207,11 +220,14 @@ const MAX_CLOSER_TOKENS: usize = 8;
 /// and brackets that directly follow the punctuation, as in "“Stop.”" or "(quietly.)", so that
 /// they stay with their sentence. A closer made of byte tokens only counts once it decodes
 /// completely; a closer preceded by a space opens the next sentence and is left alone.
+///
+/// `None` when a comma, semicolon or colon comes next without a space, as in "5 p.m., and" or
+/// "“Really?”, and": the sentence goes on, so no segment starts here.
 fn skip_closers(
     tokens: &[u32],
     segment_start_idx: usize,
     tokenizer: &dyn TextTokenizer,
-) -> Result<usize> {
+) -> Result<Option<usize>> {
     let punctuation = tokenizer.decode(&tokens[segment_start_idx - 1..segment_start_idx])?;
     let mut start = segment_start_idx;
     let stop = tokens.len().min(segment_start_idx + MAX_CLOSER_TOKENS);
@@ -221,6 +237,12 @@ fn skip_closers(
             continue;
         };
         let after = window.get(punctuation.len()..).unwrap_or("");
+        if after
+            .trim_start_matches(|c| CLOSERS.contains(c))
+            .starts_with([',', ';', ':'])
+        {
+            return Ok(None);
+        }
         if after.is_empty()
             || after
                 .chars()
@@ -232,7 +254,7 @@ fn skip_closers(
             start = end;
         }
     }
-    Ok(start)
+    Ok(Some(start))
 }
 
 /// Token indices where the text should be split. Each consecutive pair of the result delimits a
@@ -258,9 +280,11 @@ fn find_boundary_indices(
             if !is_inner {
                 let start = match inner_tokenizer {
                     Some(tokenizer) => skip_closers(tokens, idx, tokenizer)?,
-                    None => idx,
+                    None => Some(idx),
                 };
-                if start < tokens.len() {
+                if let Some(start) = start
+                    && start < tokens.len()
+                {
                     indices.push(start);
                 }
             }
@@ -464,6 +488,33 @@ mod tests {
     }
 
     #[test]
+    fn only_commas_written_after_a_period_are_kept() {
+        let mut o = options();
+        o.replace_characters = [
+            ('"', String::new()),
+            ('“', String::new()),
+            ('”', String::new()),
+            ('„', String::new()),
+            ('–', String::new()),
+            (':', ",".into()),
+        ]
+        .into();
+        for (text, expected) in [
+            ("At 5 p.m., and later.", "At 5 p.m., and later."),
+            ("Pens, etc.; \n then go.", "Pens, etc.; then go."),
+            ("At 5 p.m.: go.", "At 5 p.m., go."),
+            ("\"Vieni stasera?\", chiese.", "Vieni stasera? chiese."),
+            ("“It is done.”, he said", "It is done. he said."),
+            ("Denken?“ – „Das", "Denken? Das."),
+            ("Really?, yes!, no.", "Really? yes! no."),
+            ("At 5 p.m.,", "At 5 p.m."),
+            ("(Pens, etc.),", "(Pens, etc.)"),
+        ] {
+            assert_eq!(prepare_text_prompt(text, &o).unwrap().0, expected, "{text}");
+        }
+    }
+
+    #[test]
     fn october_english_models_normalize_smart_quotes() {
         for language in ["english", "english_2026-10"] {
             let (config, _) = crate::config::Config::load(Some(language), None).unwrap();
@@ -539,6 +590,32 @@ mod tests {
             split("He left. “Hi.” Bye.", 8),
             ["He left.", "“Hi.”", "Bye."]
         );
+    }
+
+    #[test]
+    fn a_mark_followed_by_a_comma_does_not_end_the_sentence() {
+        let o = options();
+        let split = |text, max_tokens| {
+            split_into_best_sentences(&CharTokenizer, text, max_tokens, &o).unwrap()
+        };
+        assert_eq!(
+            split("It is 5 p.m., and we go. Bye.", 25),
+            ["It is 5 p.m., and we go.", "Bye."]
+        );
+        assert_eq!(
+            split("“Really?”, and left. Bye.", 21),
+            ["“Really?”, and left.", "Bye."]
+        );
+        // Too long: the comma pass cuts after the comma, not before it.
+        assert_eq!(
+            split("It is 5 p.m., and we go.", 14),
+            ["It is 5 p.m.,", "and we go."]
+        );
+        assert_eq!(
+            split("“Really?”, and left.", 11),
+            ["“Really?”,", "and left."]
+        );
+        assert_eq!(split("“Really?”,", 25), ["“Really?”"]);
     }
 
     /// CharTokenizer with a single token for '."', as in the English tokenizers.

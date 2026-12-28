@@ -255,6 +255,9 @@ def test_oversized_clause_without_commas_still_returns(tokenizer: Tokenizer):
         ("is it (really)?", "Is it (really)?"),
         ("see the note (below)", "See the note (below)."),
         ("up by 50%", "Up by 50%."),
+        ("we left at 5 p.m.,", "We left at 5 p.m."),
+        ("“really?”,", "“Really?”"),
+        ("(pens, etc.),", "(Pens, etc.)"),
     ],
 )
 def test_terminal_punctuation_is_added_when_missing(text: str, expected: str):
@@ -476,3 +479,98 @@ def test_closing_quotes_and_brackets_stay_with_their_sentence(
 
 def test_opening_quote_of_the_next_sentence_is_not_moved(tokenizer: Tokenizer):
     assert _split(tokenizer, "He left. “Hi.” Bye.", 4) == ["He left.", "“Hi.”", "Bye."]
+
+
+DROP_QUOTES = {c: "" for c in '"“”'}
+
+
+@pytest.mark.parametrize(
+    "text, replace_characters, expected",
+    [
+        ("At 5 p.m., we left.", {"’": "'"}, "At 5 p.m., we left."),
+        ("Acme Inc.; Foo Inc.: both.", {"’": "'"}, "Acme Inc.; Foo Inc.: both."),
+        # Only the comma left behind by the deleted quote is stray.
+        ("“We left at 5 p.m., sir.”, he said.", DROP_QUOTES, "We left at 5 p.m., sir. he said."),
+        ("“It is done.”, he said.", DROP_QUOTES, "It is done. he said."),
+        ("It is done. — He left.", {"—": ","}, "It is done. He left."),
+    ],
+)
+def test_replace_characters_only_drops_stray_commas(
+    text: str, replace_characters: dict[str, str], expected: str
+):
+    got, _ = prepare_text_prompt(text, False, False, replace_characters=replace_characters)
+    assert got == expected
+
+
+@pytest.mark.parametrize("replace_characters", [None, {"’": "'"}])
+@pytest.mark.parametrize(
+    "text, max_tokens, expected",
+    [
+        (
+            "Read this. The meeting starts at 5 p.m., and everyone is expected to be there on time.",
+            26,
+            [
+                "Read this.",
+                "The meeting starts at 5 p.m., and everyone is expected to be there on time.",
+            ],
+        ),
+        (
+            "Read this. She works for Acme Inc., which makes very small rockets.",
+            18,
+            ["Read this.", "She works for Acme Inc., which makes very small rockets."],
+        ),
+        (
+            "Read this. He asked “Really?”, and left the room without a word.",
+            21,
+            ["Read this.", "He asked “Really?”, and left the room without a word."],
+        ),
+        # Over the limit, the sentence is still split on its commas, this one included.
+        (
+            "The meeting starts at 5 p.m., and everyone is expected to be there on time.",
+            16,
+            ["The meeting starts at 5 p.m.,", "and everyone is expected to be there on time."],
+        ),
+        # Without the comma, the abbreviation can end the sentence.
+        (
+            "The meeting ends at 5 p.m. Everyone goes home.",
+            16,
+            ["The meeting ends at 5 p.m.", "Everyone goes home."],
+        ),
+    ],
+)
+def test_mark_followed_by_a_comma_does_not_end_the_sentence(
+    tokenizer: Tokenizer,
+    text: str,
+    max_tokens: int,
+    expected: list[str],
+    replace_characters: dict[str, str] | None,
+):
+    """In "5 p.m., and" or "“Really?”, and" the sentence goes on: no cut before or at the comma."""
+    chunks = split_into_best_sentences(
+        tokenizer, text, max_tokens, False, False, replace_characters=replace_characters
+    )
+    assert chunks == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The shop sells many things (pens, paper, folders, etc.), and most of them are cheap.",
+        "He waited for an answer..., but nobody in the crowded room said a single word to him.",
+        "The doors open at 5:30 p.m.: bring your ticket, your badge, etc.; we close at 9 p.m.",
+    ],
+)
+def test_chunks_cut_after_a_kept_comma_join_back_to_the_prepared_text(
+    tokenizer: Tokenizer, text: str
+):
+    """Teacher forcing prepares the previous chunk and the new one again, joined by a space."""
+    replace_characters = {"’": "'"}
+    whole, _ = prepare_text_prompt(text, False, False, replace_characters=replace_characters)
+    chunks = split_into_best_sentences(
+        tokenizer, text, 14, False, False, replace_characters=replace_characters
+    )
+    assert len(chunks) > 1
+    joined, _ = prepare_text_prompt(
+        " ".join(chunks), False, False, replace_characters=replace_characters
+    )
+    assert joined == whole == text

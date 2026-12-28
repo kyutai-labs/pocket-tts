@@ -22,10 +22,13 @@ def prepare_text_prompt(
 ) -> tuple[str, int]:
     text = text.strip()
     if replace_characters:
-        text = " ".join(text.translate(str.maketrans(replace_characters)).split())
+        table = str.maketrans(replace_characters)
         # Deleted quotes leave '"Hi?", she said' as 'Hi?, she said', which reads as a sentence end
-        # followed by a stray comma; keep the sentence mark only.
-        text = re.sub(r"([.!?\u2026])\s*[,;:]", r"\1", text)
+        # followed by a stray comma; keep the sentence mark only. A comma written right after a
+        # period belongs to an abbreviation ("5 p.m., and"): tidy each side of it on its own.
+        parts = re.split(r"(?<=\.)(?=[,;:])", text)
+        parts = [re.sub(r"([.!?\u2026])\s*[,;:]", r"\1", part.translate(table)) for part in parts]
+        text = " ".join("".join(parts).split())
     if text == "":
         raise ValueError("Text prompt cannot be empty")
     text = text.replace("\n", " ").replace("\r", " ").replace("  ", " ")
@@ -72,15 +75,18 @@ def _ensure_terminal_punctuation(text: str) -> str:
     or an exclamation mark. Without one, the last word is often mispronounced
     or repeated. Text that already ends with one, possibly followed by closing
     quotes or brackets, is left alone. A trailing comma, colon or dash is
-    replaced by a period. Anything else gets a period appended after the
-    closing quote or bracket.
+    replaced by a period, unless it follows a sentence mark already ("5 p.m.,").
+    Anything else gets a period appended after the closing quote or bracket.
     """
     core = text.rstrip(_CLOSERS + " ")
     closers = text[len(core) :].strip()
     if not core or core[-1] in _TERMINAL_PUNCTUATION:
         return text
     if core[-1] in _WEAK_PUNCTUATION:
-        return core.rstrip(_WEAK_PUNCTUATION + " ") + "." + closers
+        core = core.rstrip(_WEAK_PUNCTUATION + " ")
+        ends_sentence = core.rstrip(_CLOSERS).endswith(tuple(_TERMINAL_PUNCTUATION))
+        period = "" if ends_sentence else "."
+        return core + period + closers
     return text + "."
 
 
@@ -116,10 +122,14 @@ _MAX_CLOSER_TOKENS = 8
 _CLOSERS_OR_PARTIAL = _CLOSERS + "\ufffd"
 
 
-def _skip_closers(list_of_tokens: list[int], segment_start_idx: int, tokenizer: Tokenizer) -> int:
+def _skip_closers(
+    list_of_tokens: list[int], segment_start_idx: int, tokenizer: Tokenizer
+) -> int | None:
     """Return where the segment starting at segment_start_idx should really start: after the
     closing quotes and brackets that directly follow the punctuation, as in "“Stop.”" or
     "(quietly.)", so that they stay with their sentence instead of starting the next segment.
+    Return None when a comma, semicolon or colon comes next without a space, as in "5 p.m., and"
+    or "“Really?”, and": the sentence goes on, so no segment starts here.
 
     A closer like the curly quote is made of byte tokens that decode to U+FFFD on their own, so
     the tokens are decoded together with the punctuation and the start only moves past complete
@@ -131,6 +141,8 @@ def _skip_closers(list_of_tokens: list[int], segment_start_idx: int, tokenizer: 
     for end in range(segment_start_idx + 1, stop + 1):
         window = tokenizer.decode(list_of_tokens[segment_start_idx - 1 : end])
         after = window[len(punctuation) :]
+        if after.lstrip(_CLOSERS).startswith((",", ";", ":")):
+            return None
         if not after or any(c not in _CLOSERS_OR_PARTIAL for c in after):
             break
         if "\ufffd" not in after:
@@ -166,7 +178,7 @@ def _find_boundary_indices(
                     previous_was_boundary = False
                     continue
                 start = idx if tokenizer is None else _skip_closers(list_of_tokens, idx, tokenizer)
-                if start < len(list_of_tokens):
+                if start is not None and start < len(list_of_tokens):
                     indices.append(start)
             previous_was_boundary = False
     indices.append(len(list_of_tokens))

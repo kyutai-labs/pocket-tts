@@ -1045,6 +1045,7 @@ class TTSModel(nn.Module):
                 - Path: Local file path to audio file (or .safetensors)
                 - str: URL to download audio file (or .safetensors) from
                 - torch.Tensor: Pre-loaded audio tensor with shape [channels, samples]
+                  at the model's sample rate
             truncate: Whether to truncate long audio prompts to 30 seconds.
                 Helps prevent memory issues with very long inputs. Defaults to False.
 
@@ -1081,7 +1082,7 @@ class TTSModel(nn.Module):
             ```
 
         Note:
-            - Audio is automatically resampled to the model's sample rate (24kHz)
+            - Audio files are automatically resampled to the model's sample rate
             - The audio is encoded using the Mimi compression model and projected
               to the flow model's latent space
             - Processing time is logged for performance monitoring
@@ -1131,20 +1132,23 @@ class TTSModel(nn.Module):
         if isinstance(audio_conditioning, str):
             audio_conditioning = download_if_necessary(audio_conditioning)
 
+        sample_rate = self.config.mimi.sample_rate
         if isinstance(audio_conditioning, Path):
-            audio, conditioning_sample_rate = audio_read(audio_conditioning)
+            audio_conditioning, conditioning_sample_rate = audio_read(audio_conditioning)
+        else:
+            conditioning_sample_rate = sample_rate
 
-            if truncate:
-                max_samples = int(30 * conditioning_sample_rate)  # 30 seconds of audio
-                if audio.shape[-1] > max_samples:
-                    audio = audio[..., :max_samples]
-                    logger.info(f"Audio truncated to first 30 seconds ({max_samples} samples)")
+        max_samples = 30 * conditioning_sample_rate
+        if truncate and audio_conditioning.shape[-1] > max_samples:
+            audio_conditioning = audio_conditioning[..., :max_samples]
+            logger.info(f"Audio truncated to first 30 seconds ({max_samples} samples)")
 
+        if conditioning_sample_rate != sample_rate:
             audio_conditioning = convert_audio(
-                audio, conditioning_sample_rate, self.config.mimi.sample_rate, 1
+                audio_conditioning, conditioning_sample_rate, sample_rate, 1
             )
 
-        audio_conditioning = end_on_pause(audio_conditioning, self.config.mimi.sample_rate)
+        audio_conditioning = end_on_pause(audio_conditioning, sample_rate)
         with display_execution_time("Encoding audio prompt"):
             prompt = self._encode_audio(audio_conditioning.unsqueeze(0).to(self.device))
 

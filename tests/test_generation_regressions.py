@@ -1,13 +1,16 @@
 import queue
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn, cast
 
 import pytest
+import soundfile as sf
 import torch
 
 import pocket_tts.models.tts_model as tts_model_module
+from pocket_tts.data.audio_utils import end_on_pause
 from pocket_tts.models.tts_model import TTSModel, _is_safetensors_source
 from pocket_tts.modules.text_conditioner import SentencePieceTokenizer
 
@@ -140,6 +143,46 @@ def test_generation_without_eos_fails_in_the_test_suite(
 )
 def test_is_safetensors_source_handles_revisions_and_query_strings(source: str, expected: bool):
     assert _is_safetensors_source(source) is expected
+
+
+@pytest.mark.parametrize(
+    ("seconds", "truncate", "kept_seconds"), [(30, True, 30), (31, True, 30), (31, False, 31)]
+)
+def test_audio_prompt_truncation_matches_for_tensors_and_files(
+    tmp_path: Path, seconds: int, truncate: bool, kept_seconds: int
+):
+    sample_rate = 16000  # A model with a non-default sample rate.
+    audio = torch.full((1, seconds * sample_rate), 0.25)
+    audio[:, 30 * sample_rate :] = -0.5
+    original = audio.clone()
+    path = tmp_path / "prompt.wav"
+    sf.write(path, audio[0].numpy(), sample_rate, subtype="PCM_16")
+
+    encoded: list[torch.Tensor] = []
+
+    def encode_audio(wav: torch.Tensor) -> torch.Tensor:
+        encoded.append(wav)
+        return torch.zeros(1, 1, 1)
+
+    model = cast(
+        TTSModel,
+        SimpleNamespace(
+            has_voice_cloning=True,
+            config=SimpleNamespace(mimi=SimpleNamespace(sample_rate=sample_rate)),
+            device=torch.device("cpu"),
+            flow_lm=SimpleNamespace(insert_bos_before_voice=False, named_modules=lambda: []),
+            _encode_audio=encode_audio,
+            _run_flow_lm_and_increment_step=lambda **kwargs: None,
+        ),
+    )
+    for prompt in (path, audio):
+        TTSModel.get_state_for_audio_prompt(model, prompt, truncate=truncate)
+
+    expected = end_on_pause(original[:, : kept_seconds * sample_rate], sample_rate).unsqueeze(0)
+    from_file, from_tensor = encoded
+    assert torch.equal(from_file, expected)
+    assert torch.equal(from_tensor, expected)
+    assert torch.equal(audio, original)
 
 
 def test_decode_audio_worker_fades_in_only_the_first_decoded_frame():

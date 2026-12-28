@@ -40,15 +40,9 @@ _POLAR_EXPRESS = [(a / 1.01, b / 1.01**3, c / 1.01**5) for a, b, c in _POLAR_EXP
 ]
 
 
-def polar_express(G: torch.Tensor, steps: int = 6) -> torch.Tensor:
-    """Approximate polar factor of G (semi-orthogonal, same shape), batched over leading dims.
-
-    Polar Express applies `steps` degree-5 polynomials X <- aX + bX^3 + cX^5 to the
-    normalized input; bf16 throughout, matrix products only.
-    """
-    assert G.ndim >= 2
-    X = G.bfloat16()
-    transposed = G.size(-2) > G.size(-1)
+def _polar_express(X: torch.Tensor, steps: int) -> torch.Tensor:
+    assert X.ndim >= 2
+    transposed = X.size(-2) > X.size(-1)
     if transposed:
         X = X.mT
     X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.01 + 1e-7)
@@ -64,13 +58,25 @@ def polar_express(G: torch.Tensor, steps: int = 6) -> torch.Tensor:
     return X
 
 
-_polar_express_compiled = torch.compile(polar_express, dynamic=False)
+_polar_express_compiled = torch.compile(_polar_express, dynamic=False)
 
 
-def _orthogonalize(G: torch.Tensor, steps: int) -> torch.Tensor:
-    if G.is_cuda:
-        return _polar_express_compiled(G, steps)
-    return polar_express(G, steps)
+def polar_express(G: torch.Tensor, steps: int = 6) -> torch.Tensor:
+    """Approximate polar factor of G (semi-orthogonal, same shape), batched over leading dims.
+
+    Polar Express applies `steps` degree-5 polynomials X <- aX + bX^3 + cX^5 to the
+    normalized input; bf16 throughout, matrix products only. The first polynomial takes singular
+    values up to 1.992 and the next ones diverge above about 2, which bf16 rounding can cross on
+    small matrices: a matrix where that happened is computed again in float32.
+    """
+    X = (_polar_express_compiled if G.is_cuda else _polar_express)(G.bfloat16(), steps)
+    # The squared norm of a semi-orthogonal matrix is its smaller dimension.
+    limit = 1.1 * min(G.shape[-2:])
+    norm2 = torch.linalg.vector_norm(X, dim=(-2, -1), dtype=torch.float32).square()
+    diverged = ~(norm2 < limit)  # also true for NaN
+    if diverged.any():
+        X = torch.where(diverged[..., None, None], _polar_express(G.float(), steps).bfloat16(), X)
+    return X
 
 
 class MuonWithAuxAdam(torch.optim.Optimizer):
@@ -165,7 +171,7 @@ class MuonWithAuxAdam(torch.optim.Optimizer):
             per = -(-n // world)
             mine = [b for k, (_, _, b) in enumerate(items) if k // per == rank]
             if mine:
-                ortho = _orthogonalize(torch.stack(mine), group["polar_steps"])
+                ortho = polar_express(torch.stack(mine), group["polar_steps"])
             else:
                 ortho = torch.empty(
                     (0, rows, cols), dtype=torch.bfloat16, device=items[0][2].device

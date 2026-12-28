@@ -201,6 +201,21 @@ def _resume_done(output_jsonl: str) -> set[tuple[str, float]]:
     return done
 
 
+def _load_utterance(entry: dict[str, Any], sr: int) -> npt.NDArray[np.float32]:
+    start = float(entry.get("start", 0.0))
+    has_window = start > 0 or ("start" in entry and "duration" in entry)
+    wav, in_sr = sphn.read(
+        entry["path"],
+        start_sec=start if start > 0 else None,
+        duration_sec=entry["duration"] if has_window else None,
+    )
+    wav = wav.mean(axis=0)
+    if in_sr != sr:
+        resampled = convert_audio(torch.from_numpy(wav)[None], int(in_sr), int(sr), 1)
+        wav = resampled[0].numpy()
+    return wav
+
+
 @app.command()
 def main(
     input_jsonl: Annotated[str, typer.Argument()],
@@ -255,16 +270,7 @@ def main(
             if (entry["path"], float(entry.get("start", 0.0))) in done:
                 continue
             try:
-                start = float(entry.get("start", 0.0))
-                wav, in_sr = sphn.read(
-                    entry["path"],
-                    start_sec=start if start > 0 else None,
-                    duration_sec=entry["duration"] if start > 0 else None,
-                )
-                wav = wav.mean(axis=0)
-                if in_sr != sr:
-                    resampled = convert_audio(torch.from_numpy(wav)[None], int(in_sr), int(sr), 1)
-                    wav = resampled[0].numpy()
+                wav = _load_utterance(entry, sr)
                 q.put((entry, wav))
             except Exception as exc:  # noqa: BLE001
                 q.put((entry, exc))

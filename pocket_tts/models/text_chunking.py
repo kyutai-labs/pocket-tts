@@ -6,6 +6,7 @@ boundaries and regrouped into chunks that fit `max_tokens`.
 
 import logging
 import re
+from collections.abc import Iterable, Iterator
 
 from pocket_tts.modules.text_conditioner import Tokenizer
 
@@ -205,6 +206,32 @@ def _segments_from_boundaries(
     return segments
 
 
+def _split_into_sentences(
+    tokenizer: Tokenizer,
+    text: str,
+    pad_with_spaces_for_short_inputs: bool,
+    remove_semicolons: bool,
+    append_terminal_punctuation: bool,
+    capitalize_first_letter: bool,
+    replace_characters: dict[str, str] | None,
+) -> list[tuple[int, str]]:
+    """Split the prepared text into (token_count, text) pairs, one per sentence."""
+    text, _ = prepare_text_prompt(
+        text,
+        pad_with_spaces_for_short_inputs,
+        remove_semicolons,
+        append_terminal_punctuation,
+        capitalize_first_letter,
+        replace_characters,
+    )
+    list_of_tokens = tokenizer(text.strip())[0].tolist()
+    end_of_sentence_tokens = _marker_tokens(tokenizer, (".", "!", "...", "?"))
+    sentence_boundaries = _find_boundary_indices(
+        list_of_tokens, end_of_sentence_tokens, tokenizer, skip_inner_punctuation=True
+    )
+    return _segments_from_boundaries(list_of_tokens, sentence_boundaries, tokenizer)
+
+
 def split_into_best_sentences(
     tokenizer: Tokenizer,
     text_to_generate: str,
@@ -215,24 +242,14 @@ def split_into_best_sentences(
     capitalize_first_letter: bool = True,
     replace_characters: dict[str, str] | None = None,
 ) -> list[str]:
-    text_to_generate, _ = prepare_text_prompt(
+    nb_tokens_and_sentences = _split_into_sentences(
+        tokenizer,
         text_to_generate,
         pad_with_spaces_for_short_inputs,
         remove_semicolons,
         append_terminal_punctuation,
         capitalize_first_letter,
         replace_characters,
-    )
-    text_to_generate = text_to_generate.strip()
-    tokens = tokenizer(text_to_generate)
-    list_of_tokens = tokens[0].tolist()
-
-    end_of_sentence_tokens = _marker_tokens(tokenizer, (".", "!", "...", "?"))
-    sentence_boundaries = _find_boundary_indices(
-        list_of_tokens, end_of_sentence_tokens, tokenizer, skip_inner_punctuation=True
-    )
-    nb_tokens_and_sentences = _segments_from_boundaries(
-        list_of_tokens, sentence_boundaries, tokenizer
     )
 
     # Sub-split oversized sentences on commas, semicolons, and colons to prevent skipped words
@@ -296,3 +313,87 @@ def split_into_best_sentences(
             )
 
     return chunks
+
+
+# Where a sentence of a streamed text may end: a sentence mark and its closers, then a space and the
+# start of the next sentence. Only the chunker decides whether it really ends there.
+_SENTENCE_END_IN_STREAM = re.compile(r"[.!?\u2026][" + re.escape(_CLOSERS) + r"]*\s+(?=\S)")
+# How many of the last possible sentence ends of the pending text are checked with the chunker.
+_MAX_SENTENCE_ENDS_CHECKED = 4
+
+
+def _complete_text_length(
+    tokenizer: Tokenizer,
+    text: str,
+    pad_with_spaces_for_short_inputs: bool,
+    remove_semicolons: bool,
+    append_terminal_punctuation: bool,
+    capitalize_first_letter: bool,
+    replace_characters: dict[str, str] | None,
+) -> int:
+    """Return the length of the start of a streamed text that can be generated without waiting for
+    the rest: up to a line break that ends the text, or else up to the last sentence end that the
+    chunker confirms, because it splits the text there too. Return 0 when nothing is complete.
+    """
+    if text.rstrip(" \t").endswith("\n"):
+        return len(text)
+    options = (
+        pad_with_spaces_for_short_inputs,
+        remove_semicolons,
+        append_terminal_punctuation,
+        capitalize_first_letter,
+        replace_characters,
+    )
+
+    def sentences(part: str) -> list[str]:
+        return [" ".join(s.split()) for _, s in _split_into_sentences(tokenizer, part, *options)]
+
+    whole: list[str] | None = None
+    ends = [m.end() for m in _SENTENCE_END_IN_STREAM.finditer(text)]
+    for end in reversed(ends[-_MAX_SENTENCE_ENDS_CHECKED:]):
+        # split_into_best_sentences never ends a chunk on a decimal number ("3.5. Then").
+        if _ENDS_WITH_DECIMAL_NUMBER.search(text[:end].rstrip()):
+            continue
+        if whole is None:
+            whole = sentences(text)
+        if sentences(text[:end]) + sentences(text[end:]) == whole:
+            return end
+    return 0
+
+
+def split_text_stream_into_best_sentences(
+    tokenizer: Tokenizer,
+    text_stream: Iterable[str],
+    max_tokens: int,
+    pad_with_spaces_for_short_inputs: bool,
+    remove_semicolons: bool,
+    append_terminal_punctuation: bool = True,
+    capitalize_first_letter: bool = True,
+    replace_characters: dict[str, str] | None = None,
+) -> Iterator[str]:
+    """Like split_into_best_sentences, for a text that arrives in pieces, for instance from stdin
+    or from an LLM.
+
+    Each chunk is yielded as soon as its text is complete: at a sentence end once the next sentence
+    has started, at a line break that ends the text received so far, or at the end of the stream.
+    Text that arrives together is chunked as by split_into_best_sentences; sentences that arrive
+    apart never share a chunk.
+    """
+    options = (
+        pad_with_spaces_for_short_inputs,
+        remove_semicolons,
+        append_terminal_punctuation,
+        capitalize_first_letter,
+        replace_characters,
+    )
+    pending = ""
+    for piece in text_stream:
+        pending += piece
+        end = _complete_text_length(tokenizer, pending, *options)
+        if end == 0:
+            continue
+        complete, pending = pending[:end], pending[end:]
+        if complete.strip():
+            yield from split_into_best_sentences(tokenizer, complete, max_tokens, *options)
+    if pending.strip():
+        yield from split_into_best_sentences(tokenizer, pending, max_tokens, *options)

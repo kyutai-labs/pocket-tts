@@ -161,6 +161,7 @@ Generate audio streaming chunks from text input.
 
 **Parameters:** Same as `generate_audio()`, plus:
 - `stop` (threading.Event | None): Optional event for cancelling the generation. Once set, no new frames are generated and the stream ends early.
+- `text_to_generate` (str | Iterable[str]): Besides a string, it can be an iterable of text pieces, such as the tokens streamed by an LLM. Each chunk is then generated as soon as its text is complete: at a sentence end once the next sentence has started, at a line break that ends the text received so far, or at the end of the iterable. Sentences that arrive apart are never generated in the same chunk, and the model state is always copied.
 
 **Yields:**
 - `torch.Tensor`: Audio chunks with shape [samples]
@@ -177,6 +178,16 @@ for chunk in model.generate_audio_stream(voice_state, "Long text content..."):
     # Process each chunk as it's generated
     print(f"Generated chunk: {chunk.shape[0]} samples")
     # Could save chunks to file or play in real-time
+```
+
+```python
+# Start speaking before the whole text is known, e.g. while an LLM streams its answer
+def llm_tokens():
+    yield from ["Hello", " there", ".", " How", " are", " you", "?"]
+
+
+for chunk in model.generate_audio_stream(voice_state, llm_tokens()):
+    print(f"Generated chunk: {chunk.shape[0]} samples")
 ```
 
 

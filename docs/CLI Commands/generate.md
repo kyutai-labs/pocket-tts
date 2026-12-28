@@ -16,7 +16,7 @@ This will generate a WAV file `./tts_output.wav` with the default text and voice
 
 ### Core Options
 
-- `--text TEXT`: Text to generate (default: "Hello world! I am Kyutai Pocket TTS. I'm fast enough to run on small CPUs. I hope you'll like me.")
+- `--text TEXT`: Text to generate (default: "Hello world! I am Kyutai Pocket TTS. I'm fast enough to run on small CPUs. I hope you'll like me.") Use `-` to read the text from stdin as it is written (see [Reading text from stdin](#reading-text-from-stdin)).
 - `--voice VOICE`: Path to audio conditioning file (voice to clone). Defaults to a built-in voice chosen from the language: `giovanni` (it) for italian, `lola` (es) for spanish, `juergen` (de) for german, `rafael` (pt) for portuguese, `estelle` (fr) for french, `alba` (en) otherwise. With `--config` or `--checkpoint`, defaults to [alba's audio file](https://huggingface.co/kyutai/tts-voices/blob/main/alba-mackenna/casual.wav) instead of the voice name, since the pre-made voices only exist for the released language models. Urls and local paths are supported.
 - `--output-path OUTPUT_PATH`: Output path for generated audio (default: "./tts_output.wav")
 - `--language LANGUAGE`: Language for the TTS model, one of `'english_2026-01'`, `'english_2026-04'`, `'english_2026-09'`, `'english_2026-09_2'`, `'english_2026-10'`, `'english_2026-10_wer_rl'`, `'english_drifting_26-09'`, `'english_18m_2026-10'`, `'english_18m_refl_2026-10'`, `'english_7m_2026-10'`, `'english_7m_refl_2026-10'`, `'english_2m_2026-10'`, `'english_2m_refl_2026-10'`, `'english'`, `'french'`, `'french_24l'`, `'german'`, `'german_24l'`, `'portuguese'`, `'portuguese_24l'`, `'italian'`, `'italian_24l'`, `'spanish'`, `'spanish_24l'`, `'dutch'`, `'dutch_24l'` (default: `english`, which is the same model as `'english_2026-10'`). Incompatible with `--config`. The "24l" variants are bigger models, not distilled yet and here only as preview.
@@ -78,6 +78,20 @@ pocket-tts generate --temperature 1.0
 # Adjust EOS threshold, smaller means finishing earlier.
 pocket-tts generate --eos-threshold -3.0
 ```
+
+### Reading text from stdin
+
+With `--text -`, the text is read from stdin. Generation does not wait for stdin to be closed: each sentence is generated as soon as it is complete, that is once the next sentence has started, at a line break, or when stdin is closed. A program that writes text progressively, such as an LLM, can then be heard after its first sentence.
+
+```bash
+# Read a whole file
+cat story.txt | pocket-tts generate --text -
+
+# Speak the output of a program while it is still writing it
+my-llm-cli "Tell me a story" | pocket-tts generate --text - --output-path - | aplay
+```
+
+Sentences that arrive apart are generated as separate chunks. With `--output-path -`, each chunk of audio is written to stdout as soon as it is generated.
 
 ### Custom Model Config
 

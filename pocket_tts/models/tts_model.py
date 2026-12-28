@@ -6,7 +6,7 @@ import queue
 import statistics
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,11 @@ from pocket_tts.default_parameters import (
 from pocket_tts.models.flow_lm import FlowLMModel
 from pocket_tts.models.mimi import build_mimi
 from pocket_tts.models.model_state import _import_model_state, _is_safetensors_source
-from pocket_tts.models.text_chunking import prepare_text_prompt, split_into_best_sentences
+from pocket_tts.models.text_chunking import (
+    prepare_text_prompt,
+    split_into_best_sentences,
+    split_text_stream_into_best_sentences,
+)
 from pocket_tts.modules.stateful_module import (
     ModelState,
     StatefulModule,
@@ -677,7 +681,7 @@ class TTSModel(nn.Module):
     def generate_audio_stream(
         self,
         model_state: ModelState,
-        text_to_generate: str,
+        text_to_generate: str | Iterable[str],
         max_tokens: int | None = None,
         frames_after_eos: int | None = None,
         copy_state: bool = True,
@@ -698,7 +702,12 @@ class TTSModel(nn.Module):
                 or init_states(). The state may be modified during generation.
             text_to_generate: Input text to convert to speech. The text will be
                 automatically formatted (capitalization, punctuation) for optimal
-                generation quality.
+                generation quality. It can also be an iterable of text pieces, such as
+                the tokens streamed by an LLM: each chunk is then generated as soon as
+                its text is complete, at a sentence end once the next sentence has
+                started, at a line break that ends the text received so far, or at the
+                end of the iterable. Sentences that arrive apart are never generated in
+                the same chunk, and the model state is always copied.
             frames_after_eos: Number of additional frames to generate after
                 detecting end-of-sequence. If None, automatically determined
                 based on text length (1-3 frames). Defaults to None.
@@ -760,16 +769,25 @@ class TTSModel(nn.Module):
             )
         # Long texts are generated chunk by chunk. By default every chunk starts afresh from the
         # voice prompt; with teacher_force_previous_chunk it continues the previous one.
-        chunks = split_into_best_sentences(
-            self.flow_lm.conditioner.tokenizer,
-            text_to_generate,
-            max_tokens,
+        tokenizer = self.flow_lm.conditioner.tokenizer
+        chunking_options = (
             self.pad_with_spaces_for_short_inputs,
-            remove_semicolons=self.remove_semicolons,
-            append_terminal_punctuation=self.append_terminal_punctuation,
-            capitalize_first_letter=self.capitalize_first_letter,
-            replace_characters=self.replace_characters,
+            self.remove_semicolons,
+            self.append_terminal_punctuation,
+            self.capitalize_first_letter,
+            self.replace_characters,
         )
+        chunks: list[str] | Iterator[str]
+        if isinstance(text_to_generate, str):
+            chunks = split_into_best_sentences(
+                tokenizer, text_to_generate, max_tokens, *chunking_options
+            )
+        else:
+            chunks = split_text_stream_into_best_sentences(
+                tokenizer, text_to_generate, max_tokens, *chunking_options
+            )
+        # The last chunk of a stream is only known once the stream ends, too late to skip a copy.
+        last_chunk_index = len(chunks) - 1 if isinstance(chunks, list) else None
 
         prev_chunk: str | None = None
         prev_latents: list[torch.Tensor] = []
@@ -807,7 +825,7 @@ class TTSModel(nn.Module):
                 text_to_generate=text_to_generate,
                 frames_after_eos=effective_frames,
                 # Every chunk starts from the voice state: only the last one may consume it.
-                copy_state=copy_state or teacher_force_previous_chunk or i < len(chunks) - 1,
+                copy_state=copy_state or teacher_force_previous_chunk or i != last_chunk_index,
                 stop=stop,
                 latents_out=prev_latents if teacher_force_previous_chunk else None,
                 forced_latents=forced,

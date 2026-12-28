@@ -25,6 +25,27 @@ def test_stream_audio_chunks_keeps_stdout_open(monkeypatch: pytest.MonkeyPatch):
         assert wav_file.getnframes() == 28800
 
 
+def test_stream_audio_chunks_flushes_each_chunk_to_a_pipe():
+    """A reader of a pipe gets each chunk as soon as it is written, not when the buffer fills."""
+
+    class Pipe(io.BytesIO):
+        def __init__(self):
+            super().__init__()
+            self.flushed_sizes: list[int] = []
+
+        def seekable(self) -> bool:
+            return False
+
+        def flush(self):
+            self.flushed_sizes.append(len(self.getvalue()))
+
+    pipe = Pipe()
+    stream_audio_chunks(pipe, iter([torch.zeros(2400), torch.zeros(2400)]), sample_rate=24000)
+
+    # Flushed with the header and the first chunk, then with the second chunk.
+    assert pipe.flushed_sizes[:2] == [44 + 4800, 44 + 9600]
+
+
 def test_stream_audio_chunks_patches_seekable_wav_header(tmp_path: Path):
     output_file = tmp_path / "output.wav"
     samples = torch.zeros(24000)

@@ -1,10 +1,12 @@
+import codecs
 import io
+import itertools
 import logging
 import os
 import sys
 import tempfile
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from queue import Queue
 from typing import Annotated, BinaryIO, cast
@@ -268,9 +270,28 @@ def serve(
 # ------------------------------------------------------
 
 
+# Upper bound on the bytes read from stdin at once: a read returns what has been written so far.
+_STDIN_READ_SIZE = 1 << 16
+
+
+def _read_stdin_as_it_comes() -> Iterator[str]:
+    """Yield the text written to stdin as soon as it is available, until stdin is closed."""
+    decoder = codecs.getincrementaldecoder(sys.stdin.encoding)(errors=sys.stdin.errors or "strict")
+    stdin = cast(io.BufferedIOBase, sys.stdin.buffer)
+    while data := stdin.read1(_STDIN_READ_SIZE):
+        yield decoder.decode(data)
+    yield decoder.decode(b"", final=True)
+
+
 @cli_app.command()
 def generate(
-    text: Annotated[str | None, typer.Option(help="Text to generate")] = None,
+    text: Annotated[
+        str | None,
+        typer.Option(
+            help="Text to generate. With '-', the text is read from stdin and each sentence "
+            "is generated as soon as it is complete, without waiting for stdin to be closed."
+        ),
+    ] = None,
     voice: Annotated[
         str | None,
         typer.Option(
@@ -364,11 +385,10 @@ def generate(
     with enable_logging("pocket_tts", log_level):
         if text is None:
             text = get_default_text_for_language(language)
+        text_to_generate: str | Iterator[str] = text
         if text == "-":
-            # Read text from stdin
-            text = sys.stdin.read()
-
-        if not text.strip():
+            text_to_generate = _read_stdin_as_it_comes()
+        elif not text.strip():
             logger.error("No input received from stdin.")
             raise typer.Exit(code=1)
         tts_model = TTSModel.load_model(
@@ -386,10 +406,18 @@ def generate(
         if voice is None:
             voice = get_default_voice_for_language(language, config, checkpoint)
         model_state_for_voice = tts_model.get_state_for_audio_prompt(voice)
+        if not isinstance(text_to_generate, str):
+            # The model loads while the text is being written; wait for it before creating the
+            # output, so that an empty stdin leaves no file behind.
+            first_text = next((piece for piece in text_to_generate if piece.strip()), None)
+            if first_text is None:
+                logger.error("No input received from stdin.")
+                raise typer.Exit(code=1)
+            text_to_generate = itertools.chain([first_text], text_to_generate)
         # Stream audio generation directly to file or stdout
         audio_chunks = tts_model.generate_audio_stream(
             model_state=model_state_for_voice,
-            text_to_generate=text,
+            text_to_generate=text_to_generate,
             frames_after_eos=frames_after_eos,
             max_tokens=max_tokens,
             teacher_force_previous_chunk=teacher_force_previous_chunk,

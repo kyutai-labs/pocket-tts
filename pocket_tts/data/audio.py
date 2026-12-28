@@ -110,10 +110,13 @@ class StreamingWAVWriter:
             if total_length < target_length:
                 return
             self._flush()
-            return
-
-        # Use writeframesraw to avoid frame count validation for streaming
-        self._writer.writeframesraw(chunk_bytes)
+        else:
+            # Use writeframesraw to avoid frame count validation for streaming
+            self._writer.writeframesraw(chunk_bytes)
+        if not self.is_seekable:
+            # A pipe reader should get each chunk now, not when a later one fills the buffer: the
+            # generation may wait for more text from stdin before it produces the next chunk.
+            self.output_stream.flush()
 
     def _flush(self):
         if self.first_chunk_buffer is not None:

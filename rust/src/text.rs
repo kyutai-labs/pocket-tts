@@ -177,6 +177,15 @@ const TITLES: [&str; 9] = [
     "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Rev.", "vs.", "e.g.", "i.e.",
 ];
 
+/// Whether the word can be the initial of a name, as in "John F. Kennedy". I, V and X are left out:
+/// they are more often numerals, as in "World War I.".
+fn is_initial(word: &str) -> bool {
+    word.strip_suffix('.').is_some_and(|letter| {
+        letter.chars().count() == 1
+            && letter.starts_with(|c: char| c.is_uppercase() && !matches!(c, 'I' | 'V' | 'X'))
+    })
+}
+
 /// Whether the punctuation right before `segment_start_idx` does not end a sentence or clause: it
 /// is followed by a letter or digit without a space ("3.14", "3,14" with a decimal comma,
 /// "1,000", "4 p.m.", "www.kyutai.org"), or it ends a title that precedes a name ("Dr. Miller").
@@ -197,9 +206,28 @@ fn is_inner_punctuation(
     let window = tokenizer.decode(&tokens[window_start..segment_start_idx])?;
     let words: Vec<&str> = window.split_whitespace().collect();
     // The first word of the window may be cut, unless the window starts the text.
-    Ok(words
-        .last()
-        .is_some_and(|w| TITLES.contains(w) && (words.len() > 1 || window_start == 0)))
+    let (last, previous) = match words[..] {
+        [last] if window_start == 0 => (last, "."),
+        [.., previous, last] => (last, previous),
+        _ => return Ok(false),
+    };
+    if TITLES.contains(&last) {
+        return Ok(true);
+    }
+    if !is_initial(last) {
+        return Ok(false);
+    }
+    // A single letter after a lower case word ends the sentence, as in "vitamin D.", unless another
+    // initial follows, as in "by C. S. Lewis".
+    let previous = previous.trim_start_matches(|c| OPENERS.contains(c));
+    if previous.starts_with(char::is_uppercase)
+        || previous.ends_with(|c| TERMINAL_PUNCTUATION.contains(c))
+    {
+        return Ok(true);
+    }
+    let following_end = tokens.len().min(segment_start_idx + 3);
+    let following = tokenizer.decode(&tokens[segment_start_idx..following_end])?;
+    Ok(following.split_whitespace().next().is_some_and(is_initial))
 }
 
 /// Whether `text` ends on a decimal number, possibly followed by punctuation or symbols, as in
@@ -542,6 +570,21 @@ mod tests {
             split_into_best_sentences(&CharTokenizer, "It costs 3.5 euros. Yes.", 5, &options())
                 .unwrap();
         assert_eq!(chunks, ["It costs 3.5 euros.", "Yes."]);
+    }
+
+    #[test]
+    fn initials_do_not_split() {
+        for (text, first) in [
+            ("It was Jo F. Kay. Yes.", "It was Jo F. Kay."),
+            ("It is by C. S. Lewis. Yes.", "It is by C. S. Lewis."),
+            ("In 1962. J. Edgar Hoover.", "In 1962."),
+            ("Its vitamin D. Then go.", "Its vitamin D."),
+            ("World War I. Then go.", "World War I."),
+        ] {
+            let chunks =
+                split_into_best_sentences(&CharTokenizer, text, first.len(), &options()).unwrap();
+            assert_eq!(chunks[0], first);
+        }
     }
 
     #[test]

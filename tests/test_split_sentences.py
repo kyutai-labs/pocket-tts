@@ -423,6 +423,50 @@ TITLES = (
 
 
 @pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Nobody there had ever voted for John F. Kennedy before.",
+            ["Nobody there had ever voted for John F. Kennedy before."],
+        ),
+        (
+            "This was written by C. S. Lewis a long time ago.",
+            ["This was written by C. S. Lewis a long time ago."],
+        ),
+        (
+            "That was in 1962. J. Edgar Hoover knew it before anyone else.",
+            ["That was in 1962.", "J. Edgar Hoover knew it before anyone else."],
+        ),
+        (
+            "They all asked. “George W. Bush said that he would come.”",
+            ["They all asked.", "“George W. Bush said that he would come.”"],
+        ),
+    ],
+)
+def test_initials_stay_with_their_name(tokenizer: Tokenizer, text: str, expected: list[str]):
+    assert _split(tokenizer, text, 12) == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "The skin makes its own vitamin D. It needs some light.",
+            ["The skin makes its own vitamin D.", "It needs some light."],
+        ),
+        (
+            "He never came back from World War I. She waited for him.",
+            ["He never came back from World War I.", "She waited for him."],
+        ),
+    ],
+)
+def test_sentence_ending_on_a_single_letter_still_splits(
+    tokenizer: Tokenizer, text: str, expected: list[str]
+):
+    assert _split(tokenizer, text, 12) == expected
+
+
+@pytest.mark.parametrize(
     "text, kept",
     [
         (URLS, ["www.actu.com/tech,", "liam_jones@icloud.com,", "p.m."]),

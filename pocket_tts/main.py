@@ -220,7 +220,6 @@ def text_to_speech(
 def serve(
     host: Annotated[str, typer.Option(help="Host to bind to")] = "localhost",
     port: Annotated[int, typer.Option(help="Port to bind to")] = 8000,
-    reload: Annotated[bool, typer.Option(help="Enable auto-reload")] = False,
     language: Annotated[
         str | None,
         typer.Option(
@@ -260,7 +259,8 @@ def serve(
     # the first request, which would otherwise pay for the encoding of the audio file.
     default_voice_state = tts_model.get_state_for_audio_prompt(default_voice)
 
-    uvicorn.run("pocket_tts.main:web_app", host=host, port=port, reload=reload)
+    # A reload worker would start in a new process without the loaded model.
+    uvicorn.run("pocket_tts.main:web_app", host=host, port=port)
 
 
 # ------------------------------------------------------

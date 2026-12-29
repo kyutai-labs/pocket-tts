@@ -254,10 +254,18 @@ def split_into_best_sentences(
 
     # Never end a chunk on a decimal number: "... $822.95," would become the chunk "... $822.95."
     # and the model takes the decimal point for the sentence end, stopping before the decimals.
-    # Such a segment stays with the next one.
+    # Such a segment stays with the next one, unless that one ends on a decimal number too and does
+    # not fit: a list of prices would otherwise become a single chunk, however long it is.
     glued_segments: list[tuple[int, str]] = []
     for nb_tokens, text in refined_segments:
-        if glued_segments and _ENDS_WITH_DECIMAL_NUMBER.search(glued_segments[-1][1]):
+        if (
+            glued_segments
+            and _ENDS_WITH_DECIMAL_NUMBER.search(glued_segments[-1][1])
+            and (
+                glued_segments[-1][0] + nb_tokens <= max_tokens
+                or not _ENDS_WITH_DECIMAL_NUMBER.search(text)
+            )
+        ):
             prev_tokens, prev_text = glued_segments[-1]
             glued_segments[-1] = (prev_tokens + nb_tokens, prev_text.rstrip() + " " + text.strip())
         else:

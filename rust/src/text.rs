@@ -179,7 +179,8 @@ const TITLES: [&str; 9] = [
 
 /// Whether the punctuation right before `segment_start_idx` does not end a sentence or clause: it
 /// is followed by a letter or digit without a space ("3.14", "3,14" with a decimal comma,
-/// "1,000", "4 p.m.", "www.kyutai.org"), or it ends a title that precedes a name ("Dr. Miller").
+/// "1,000", "4 p.m.", "www.kyutai.org"), or it ends a title that precedes a name ("Dr. Miller") or
+/// a German ordinal ("8. Oktober").
 /// Only the tokens next to the boundary are decoded, as in Python.
 fn is_inner_punctuation(
     tokens: &[u32],
@@ -195,6 +196,13 @@ fn is_inner_punctuation(
     }
     let window_start = segment_start_idx.saturating_sub(6);
     let window = tokenizer.decode(&tokens[window_start..segment_start_idx])?;
+    if ends_with_ordinal(&window) {
+        let noun_end = tokens
+            .len()
+            .min(segment_start_idx + MAX_ORDINAL_NOUN_TOKENS);
+        let noun = tokenizer.decode(&tokens[segment_start_idx..noun_end])?;
+        return Ok(starts_with_german_ordinal_noun(&noun));
+    }
     let words: Vec<&str> = window.split_whitespace().collect();
     // The first word of the window may be cut, unless the window starts the text.
     Ok(words
@@ -211,6 +219,45 @@ fn ends_with_decimal_number(text: &str) -> bool {
     decimals.len() < core.len()
         && matches!(rest.next(), Some('.' | ','))
         && rest.next().is_some_and(char::is_numeric)
+}
+
+/// What follows a German ordinal, a number and a period: "8. Oktober", "19. Jahrhundert".
+const GERMAN_ORDINAL_NOUNS: [&str; 15] = [
+    "Januar",
+    "Jänner",
+    "Februar",
+    "März",
+    "April",
+    "Mai",
+    "Juni",
+    "Juli",
+    "August",
+    "September",
+    "Oktober",
+    "November",
+    "Dezember",
+    "Jahrhundert",
+    "Jahrhunderts",
+];
+/// "Jahrhundert" is up to 7 tokens in the tokenizers of the other languages.
+const MAX_ORDINAL_NOUN_TOKENS: usize = 12;
+
+/// Whether `text` ends on a number of one or two digits and a period (Python's
+/// `(?<![\w.,])\d\d?\.$`).
+fn ends_with_ordinal(text: &str) -> bool {
+    let Some(number) = text.strip_suffix('.') else {
+        return false;
+    };
+    let before = number.trim_end_matches(|c: char| c.is_ascii_digit());
+    matches!(number.len() - before.len(), 1 | 2)
+        && !before.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ','))
+}
+
+fn starts_with_german_ordinal_noun(text: &str) -> bool {
+    text.trim_start()
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next()
+        .is_some_and(|word| GERMAN_ORDINAL_NOUNS.contains(&word))
 }
 
 /// A closing quote can span several byte tokens; bound the lookahead so the check stays linear.
@@ -662,6 +709,21 @@ mod tests {
         }
         for text in ["in 2008.", "822.95 dollars,", "1.", ".5", "v2"] {
             assert!(!ends_with_decimal_number(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn german_dates_do_not_split() {
+        for (text, first) in [
+            ("Er kam am 8. Oktober. Sie ging.", "Er kam am 8. Oktober."),
+            ("Im 19. Jahrhundert. Danach.", "Im 19. Jahrhundert."),
+            ("Sie wohnt in Haus 12. Danach.", "Sie wohnt in Haus 12."),
+            ("Es war 1990. Mai kam.", "Es war 1990."),
+            ("They took 5 km2. August came.", "They took 5 km2."),
+        ] {
+            let chunks =
+                split_into_best_sentences(&CharTokenizer, text, first.len(), &options()).unwrap();
+            assert_eq!(chunks[0], first);
         }
     }
 

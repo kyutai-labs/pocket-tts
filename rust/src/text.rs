@@ -172,9 +172,13 @@ fn ensure_terminal_punctuation(text: &str) -> String {
     }
 }
 
-/// Abbreviations that always precede a name or an example, never end a sentence.
-const TITLES: [&str; 9] = [
-    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Rev.", "vs.", "e.g.", "i.e.",
+/// Abbreviations that always precede a name or an example, never end a sentence. Languages other
+/// than English often write titles in lower case ("il dott. Rossi"). A lower case "m." is a unit,
+/// so it is left out.
+const TITLES: [&str; 29] = [
+    "Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Rev.", "vs.", "e.g.", "i.e.", "M.", "MM.", "Sr.",
+    "Sra.", "Srta.", "Dra.", "Sig.", "Dott.", "Dhr.", "Mevr.", "sr.", "sra.", "srta.", "dr.",
+    "dra.", "prof.", "sig.", "dott.", "dhr.", "mevr.",
 ];
 
 /// Whether the punctuation right before `segment_start_idx` does not end a sentence or clause: it
@@ -690,5 +694,18 @@ mod tests {
             chunks,
             ["Mail jo@mail.com at 4 p.m.", "Ask Dr. Who.  Then go."]
         );
+    }
+
+    #[test]
+    fn titles_of_other_languages_do_not_split() {
+        for (text, first) in [
+            ("Voici M. Bovary. Il entre.", "Voici M. Bovary."),
+            ("Es el Sr. Rey. Pase.", "Es el Sr. Rey."),
+            ("Era il dr. Bianchi. Entri.", "Era il dr. Bianchi."),
+        ] {
+            let chunks =
+                split_into_best_sentences(&CharTokenizer, text, first.len(), &options()).unwrap();
+            assert_eq!(chunks[0], first);
+        }
     }
 }

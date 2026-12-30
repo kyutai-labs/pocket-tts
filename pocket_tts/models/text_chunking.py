@@ -92,6 +92,10 @@ def _ensure_terminal_punctuation(text: str) -> str:
 
 # Abbreviations that always precede a name or an example, never end a sentence.
 _TITLES = {"Mr.", "Mrs.", "Ms.", "Dr.", "Prof.", "Rev.", "vs.", "e.g.", "i.e."}
+# Titles of the other languages, which often write them in lower case ("il dott. Rossi"). A lower
+# case "m." is a unit, so it is left out.
+_TITLES |= {"M.", "MM.", "Sr.", "Sra.", "Srta.", "Dra.", "Sig.", "Dott.", "Dhr.", "Mevr."}
+_TITLES |= {"sr.", "sra.", "srta.", "dr.", "dra.", "prof.", "sig.", "dott.", "dhr.", "mevr."}
 
 
 def _is_inner_punctuation(

@@ -10,6 +10,9 @@ before segmentation, so a converter that skips it silently changes the ids: the
 released tokenizers use `identity`, but a tokenizer trained with sentencepiece's
 own defaults NFKC-folds (one half becomes 1/2) and collapses repeated spaces.
 
+The file is written here and not with Tokenizer.save, because tokenizers>=1.0
+saves a format that older versions and the Rust port cannot read.
+
 Conversion is only useful if it is exact, so this checks every sentence it can
 against sentencepiece and exits non-zero on any mismatch.
 
@@ -18,19 +21,14 @@ against sentencepiece and exits non-zero on any mismatch.
 """
 
 import json
+from base64 import b64encode
 from pathlib import Path
 from typing import Annotated, Any
 
 import sentencepiece as spm
 import typer
-from tokenizers import AddedToken, Regex, Tokenizer
-from tokenizers.decoders import ByteFallback, Fuse
-from tokenizers.decoders import Metaspace as MetaspaceDecoder
-from tokenizers.decoders import Sequence as DecoderSequence
-from tokenizers.models import BPE, Unigram
-from tokenizers.normalizers import Precompiled, Prepend, Replace, Strip
-from tokenizers.normalizers import Sequence as NormalizerSequence
-from tokenizers.pre_tokenizers import Metaspace
+
+from pocket_tts.modules.text_conditioner import encoder_from_serialized
 
 app = typer.Typer(pretty_exceptions_show_locals=False)
 
@@ -92,25 +90,26 @@ def _merges(vocab: dict[str, int], scores: dict[str, float]) -> list[tuple[str, 
     return [(left, right) for _, left, right in merges]
 
 
-def _normalizer(spec: dict[int, list[Any]]) -> NormalizerSequence:
+def _normalizer(spec: dict[int, list[Any]]) -> dict[str, Any]:
     """NormalizerSpec: 2 precompiled_charsmap, 3 add_dummy_prefix, 4 remove_extra_whitespaces."""
     charsmap = spec.get(2, [b""])[0]
     add_dummy_prefix = spec.get(3, [1])[0]
     remove_extra_whitespaces = spec.get(4, [1])[0]
     steps: list[Any] = []
     if charsmap:
-        steps.append(Precompiled(charsmap))
+        steps.append({"type": "Precompiled", "precompiled_charsmap": b64encode(charsmap).decode()})
     if remove_extra_whitespaces:
-        steps.append(Replace(Regex(" {2,}"), " "))
-        steps.append(Strip())
+        steps.append({"type": "Replace", "pattern": {"Regex": " {2,}"}, "content": " "})
+        steps.append({"type": "Strip", "strip_left": True, "strip_right": True})
     if add_dummy_prefix:
         # sentencepiece prepends unconditionally; Metaspace's own prepend_scheme
         # would skip a string that already starts with the marker.
-        steps.append(Prepend(prepend="▁"))
-    return NormalizerSequence(steps)
+        steps.append({"type": "Prepend", "prepend": "▁"})
+    return {"type": "Sequence", "normalizers": steps}
 
 
-def build(model_path: Path) -> Tokenizer:
+def build(model_path: Path) -> str:
+    """The content of the tokenizer.json."""
     sp = spm.SentencePieceProcessor(model_file=str(model_path))
     pieces = [(sp.id_to_piece(i), sp.get_score(i)) for i in range(sp.get_piece_size())]
 
@@ -119,29 +118,53 @@ def build(model_path: Path) -> Tokenizer:
     trainer_spec = _fields(proto[2][0])
     model_type = MODEL_TYPES.get(trainer_spec.get(3, [1])[0], "UNKNOWN")
     if model_type == "UNIGRAM":
-        model = Unigram(pieces, unk_id=sp.unk_id(), byte_fallback=True)
+        model = {"type": "Unigram", "unk_id": sp.unk_id(), "vocab": pieces, "byte_fallback": True}
     elif model_type == "BPE":
         vocab = {piece: i for i, (piece, _) in enumerate(pieces)}
-        model = BPE(
-            vocab,
-            _merges(vocab, dict(pieces)),
-            unk_token=sp.id_to_piece(sp.unk_id()),
-            fuse_unk=True,
-            byte_fallback=True,
-        )
+        model = {
+            "type": "BPE",
+            "dropout": None,
+            "unk_token": sp.id_to_piece(sp.unk_id()),
+            "continuing_subword_prefix": None,
+            "end_of_word_suffix": None,
+            "fuse_unk": True,
+            "byte_fallback": True,
+            "ignore_merges": False,
+            "vocab": vocab,
+            "merges": _merges(vocab, dict(pieces)),
+        }
     else:
         raise typer.BadParameter(f"unsupported sentencepiece model type {model_type}")
 
-    tokenizer = Tokenizer(model)
-    tokenizer.normalizer = _normalizer(_fields(proto[3][0]))
-    tokenizer.pre_tokenizer = Metaspace(prepend_scheme="always")
-    tokenizer.decoder = DecoderSequence(
-        [MetaspaceDecoder(prepend_scheme="always"), ByteFallback(), Fuse()]
-    )
-    for i in range(sp.get_piece_size()):
-        if sp.is_control(i) or sp.is_unknown(i):
-            tokenizer.add_special_tokens([AddedToken(sp.id_to_piece(i), special=True)])
-    return tokenizer
+    added_tokens = [
+        {
+            "id": i,
+            "content": piece,
+            "single_word": False,
+            "lstrip": False,
+            "rstrip": False,
+            "normalized": False,
+            "special": True,
+        }
+        for i, (piece, _) in enumerate(pieces)
+        if sp.is_control(i) or sp.is_unknown(i)
+    ]
+    metaspace = {"type": "Metaspace", "replacement": "▁", "prepend_scheme": "always", "split": True}
+    tokenizer = {
+        "version": "1.0",
+        "truncation": None,
+        "padding": None,
+        "added_tokens": added_tokens,
+        "normalizer": _normalizer(_fields(proto[3][0])),
+        "pre_tokenizer": metaspace,
+        "post_processor": None,
+        "decoder": {
+            "type": "Sequence",
+            "decoders": [metaspace, {"type": "ByteFallback"}, {"type": "Fuse"}],
+        },
+        "model": model,
+    }
+    return json.dumps(tokenizer, ensure_ascii=False, indent=2)
 
 
 @app.command()
@@ -155,6 +178,7 @@ def main(
     ] = None,
 ) -> None:
     tokenizer = build(model)
+    encode = encoder_from_serialized("tokenizers", tokenizer.encode())
     sp = spm.SentencePieceProcessor(model_file=str(model))
 
     checks = list(CHECKS)
@@ -165,16 +189,16 @@ def main(
                 line = json.loads(line).get("transcript", "")
             if line:
                 checks.append(line)
-    mismatched = [t for t in checks if tokenizer.encode(t).ids != sp.encode(t, out_type=int)]
+    mismatched = [t for t in checks if encode(t) != sp.encode(t, out_type=int)]
     if mismatched:
         for text in mismatched[:5]:
             print(f"MISMATCH {text[:60]!r}")
-            print(f"  json {tokenizer.encode(text).ids[:12]}")
+            print(f"  json {encode(text)[:12]}")
             print(f"  spm  {sp.encode(text, out_type=int)[:12]}")
         raise SystemExit(f"{len(mismatched)}/{len(checks)} texts tokenize differently; not written")
 
     out = out or model.with_name("tokenizer.json")
-    tokenizer.save(str(out))
+    out.write_text(tokenizer, encoding="utf-8")
     print(f"wrote {out} ({len(checks)} texts match sentencepiece exactly)")
 
 

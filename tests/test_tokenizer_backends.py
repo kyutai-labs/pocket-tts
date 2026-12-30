@@ -9,6 +9,7 @@ from pocket_tts.modules.text_conditioner import (
     JsonTokenizer,
     SentencePieceTokenizer,
     build_tokenizer,
+    encoder_from_serialized,
 )
 
 SP_PATH = (
@@ -52,8 +53,6 @@ def test_build_tokenizer_picks_the_backend() -> None:
 
 @pytest.mark.parametrize("path", [SP_PATH, JSON_PATH])
 def test_serialize_round_trips_through_a_worker_payload(path: str) -> None:
-    from pocket_tts.modules.text_conditioner import encoder_from_serialized
-
     tokenizer = build_tokenizer(DEFAULT_TOKENIZER_N_BINS, path)
     encode = encoder_from_serialized(*tokenizer.serialize())
     for text in TEXTS:
@@ -68,7 +67,33 @@ def test_convert_tokenizer_reproduces_sentencepiece() -> None:
     from training.scripts.convert_tokenizer import CHECKS, build
 
     model = download_if_necessary(SP_PATH)
-    tokenizer = build(Path(model))
+    encode = encoder_from_serialized("tokenizers", build(Path(model)).encode())
     sp = spm.SentencePieceProcessor(model_file=str(model))
     for text in CHECKS + TEXTS:
-        assert tokenizer.encode(text).ids == sp.encode(text, out_type=int), text
+        assert encode(text) == sp.encode(text, out_type=int), text
+
+
+@pytest.mark.parametrize("model_type", ["unigram", "bpe"])
+def test_convert_tokenizer_reproduces_sentencepiece_defaults(
+    tmp_path: Path, model_type: str
+) -> None:
+    """sentencepiece's own defaults fold characters and spaces, unlike the shipped tokenizers."""
+    import sentencepiece as spm
+
+    from training.scripts.convert_tokenizer import CHECKS, build
+
+    corpus = tmp_path / "corpus.txt"
+    corpus.write_text("\n".join(TEXTS * 20), encoding="utf-8")
+    spm.SentencePieceTrainer.train(
+        input=str(corpus),
+        model_prefix=str(tmp_path / "tokenizer"),
+        vocab_size=320,
+        model_type=model_type,
+        byte_fallback=True,
+        hard_vocab_limit=False,
+    )
+    model = tmp_path / "tokenizer.model"
+    encode = encoder_from_serialized("tokenizers", build(model).encode())
+    sp = spm.SentencePieceProcessor(model_file=str(model))
+    for text in CHECKS + TEXTS:
+        assert encode(text) == sp.encode(text, out_type=int), text

@@ -26,6 +26,7 @@ This will generate a WAV file `./tts_output.wav` with the default text and voice
 - `--config CONFIG_PATH`: Path to a custom config.yaml — a local path, an `https://` URL, or an `hf://` path. Incompatible with `--language`.
 - `--sampler-decode-steps SAMPLER_DECODE_STEPS`: Number of generation steps (default: 1)
 - `--temperature TEMPERATURE`: Temperature for generation (default: 0.3)
+- `--speed SPEED`: Approximate speaking rate, from 0.75 to 1.27 (default: 1.0). Only for the `english` model.
 - `--noise-clamp NOISE_CLAMP`: Noise clamp value (default: None)
 - `--eos-threshold EOS_THRESHOLD`: EOS threshold (default: -4.0)
 - `--frames-after-eos FRAMES_AFTER_EOS`: Number of frames to generate after EOS (default: None, auto-calculated based on the text length). Each frame is 80ms.

@@ -6,8 +6,9 @@ import queue
 import statistics
 import threading
 import time
-from collections.abc import Iterator
-from functools import lru_cache
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, nullcontext
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from pocket_tts.models.flow_lm import FlowLMModel
 from pocket_tts.models.mimi import build_mimi
 from pocket_tts.models.model_state import _import_model_state, _is_safetensors_source
 from pocket_tts.models.text_chunking import prepare_text_prompt, split_into_best_sentences
+from pocket_tts.modules.speaking_rate import RateAxis, clamp
 from pocket_tts.modules.stateful_module import (
     ModelState,
     StatefulModule,
@@ -111,6 +113,8 @@ class TTSModel(nn.Module):
         self.flow_lm = flow_lm
         # 0 = decode every queued frame in one call; 1 = one frame per call
         self.max_decoder_frames_per_call = 0
+        self._rate_control: Callable[[], AbstractContextManager[None]] = nullcontext
+        self._speed = 1.0
         self.temp = temp
         self.sampler_decode_steps = sampler_decode_steps
         self.noise_clamp = noise_clamp
@@ -124,6 +128,24 @@ class TTSModel(nn.Module):
         self.append_terminal_punctuation = append_terminal_punctuation
         self.capitalize_first_letter = capitalize_first_letter
         self.replace_characters = replace_characters or {}
+
+    @property
+    def speed(self) -> float:
+        """Approximate speaking rate relative to normal speech (1.0 disables control)."""
+        return self._speed
+
+    @speed.setter
+    def speed(self, value: float):
+        if value == 1.0:
+            self._rate_control = nullcontext
+        else:
+            path = self.origin.with_suffix(".rate.safetensors") if self.origin else None
+            if self.has_custom_weights or path is None or not path.is_file():
+                raise ValueError("This model has no rate axis. Use speed 1.0.")
+            axis = RateAxis.load(path)
+            layer = self.flow_lm.transformer.layers[axis.layer]
+            self._rate_control = partial(clamp, layer, axis.direction, axis.coordinate(value))
+        self._speed = value
 
     @property
     def device(self) -> torch.device:
@@ -169,6 +191,7 @@ class TTSModel(nn.Module):
 
     def load_training_checkpoint(self, path: str | Path, use_ema: bool = True):
         """Load weights from a training checkpoint (.pt) into a config-built model."""
+        self.speed = 1.0
         self.has_custom_weights = True
         flow_lm_state, mimi_state = get_training_checkpoint_state_dicts(Path(path), use_ema)
         config = self.config
@@ -944,15 +967,16 @@ class TTSModel(nn.Module):
 
         def run_generation():
             try:
-                self._autoregressive_generation(
-                    model_state,
-                    max_gen_len,
-                    frames_after_eos,
-                    latents_queue,
-                    stop,
-                    latents_out,
-                    first_input,
-                )
+                with self._rate_control():
+                    self._autoregressive_generation(
+                        model_state,
+                        max_gen_len,
+                        frames_after_eos,
+                        latents_queue,
+                        stop,
+                        latents_out,
+                        first_input,
+                    )
             except Exception as e:
                 logger.error(f"Error in autoregressive generation: {e}")
                 # Report the generation error before stopping the decoder. Otherwise

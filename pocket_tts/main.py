@@ -317,6 +317,7 @@ def generate(
     lsd_decode_steps: Annotated[
         int | None, typer.Option(hidden=True, help="Deprecated: use --sampler-decode-steps")
     ] = None,
+    speed: Annotated[float, typer.Option(help="Approximate speaking rate (English)")] = 1.0,
     temperature: Annotated[
         float | None,
         typer.Option(
@@ -381,6 +382,10 @@ def generate(
             quantize=quantize,
             checkpoint=checkpoint,
         )
+        try:
+            tts_model.speed = speed
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc), param_hint="--speed") from exc
         tts_model.to(device)
 
         if voice is None:

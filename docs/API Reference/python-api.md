@@ -91,6 +91,18 @@ model = TTSModel.load_model()
 print(f"Sample rate: {model.sample_rate} Hz")
 ```
 
+##### `speed` (float)
+
+Approximate speaking rate relative to normal speech (default: 1.0). The `english` model accepts values from 0.75 to 1.27.
+The other models are not calibrated yet and only accept 1.0.
+
+```python
+from pocket_tts import TTSModel
+
+model = TTSModel.load_model()
+model.speed = 0.9
+```
+
 #### Methods
 
 ##### `get_state_for_audio_prompt(audio_conditioning, truncate=False)`

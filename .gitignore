@@ -81,6 +81,7 @@ target/
 test_en_audio_4000.model
 profile_output*
 *.safetensors
+!pocket_tts/config/*.rate.safetensors
 *.wav
 *.model
 *.pt

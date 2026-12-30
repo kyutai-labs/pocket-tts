@@ -1,6 +1,7 @@
 import queue
 import threading
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn, cast
@@ -75,6 +76,7 @@ def test_generate_reports_autoregressive_errors_before_decoder_done():
             _flow_lm_current_end=lambda model_state: 0,
             _expand_kv_cache=lambda model_state, sequence_length: None,
             _run_flow_lm_and_increment_step=lambda model_state, text_tokens: None,
+            _rate_control=nullcontext,
             _autoregressive_generation=raise_generation,
         ),
     )

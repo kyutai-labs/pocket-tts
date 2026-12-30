@@ -76,6 +76,8 @@ def test_generate_with_custom_parameters(tmp_path: Path):
             "generate",
             "--text",
             "Testing custom parameters.",
+            "--speed",
+            "1.1",
             "--language",
             "english",
             "--temperature",

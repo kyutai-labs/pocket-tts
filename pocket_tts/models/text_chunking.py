@@ -98,6 +98,12 @@ _TITLES |= {"M.", "MM.", "Sr.", "Sra.", "Srta.", "Dra.", "Sig.", "Dott.", "Dhr."
 _TITLES |= {"sr.", "sra.", "srta.", "dr.", "dra.", "prof.", "sig.", "dott.", "dhr.", "mevr."}
 
 
+def _is_initial(word: str) -> bool:
+    """Whether the word can be the initial of a name, as in "John F. Kennedy". I, V and X are left
+    out: they are more often numerals, as in "World War I."."""
+    return len(word) == 2 and word[0].isupper() and word[0] not in "IVX" and word[1] == "."
+
+
 def _is_inner_punctuation(
     list_of_tokens: list[int], segment_start_idx: int, tokenizer: Tokenizer
 ) -> bool:
@@ -110,6 +116,9 @@ def _is_inner_punctuation(
     stays linear in the text length. Decoding the period together with the next token keeps
     the space between them: in "I counted to 3. 14 people were there." the period ends a
     sentence.
+
+    The period of an initial does not end a sentence either ("John F. Kennedy", "by C. S. Lewis"),
+    unlike the one of a single letter after a lower case word ("vitamin D.").
     """
     after = tokenizer.decode(list_of_tokens[segment_start_idx - 1 : segment_start_idx + 1])
     if len(after) >= 2 and after[1].isalnum():
@@ -117,7 +126,19 @@ def _is_inner_punctuation(
     window_start = max(0, segment_start_idx - 6)
     words = tokenizer.decode(list_of_tokens[window_start:segment_start_idx]).split()
     # The first word of the window may be cut, unless the window starts the text.
-    return bool(words) and words[-1] in _TITLES and (len(words) > 1 or window_start == 0)
+    if not words or (len(words) == 1 and window_start > 0):
+        return False
+    if words[-1] in _TITLES:
+        return True
+    if not _is_initial(words[-1]):
+        return False
+    previous = words[-2].lstrip(_OPENERS) if len(words) > 1 else "."
+    following = tokenizer.decode(list_of_tokens[segment_start_idx : segment_start_idx + 3]).split()
+    return (
+        previous[:1].isupper()
+        or previous.endswith(tuple(_TERMINAL_PUNCTUATION))
+        or (bool(following) and _is_initial(following[0]))
+    )
 
 
 # A closing quote can span several byte tokens; bound the lookahead so the check stays linear.

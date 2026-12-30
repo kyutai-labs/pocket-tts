@@ -374,6 +374,24 @@ def test_no_chunk_ends_on_a_decimal_number(
     assert " ".join(chunks).split() == text.split()
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A coffee costs $3.50. A tea costs $2.80. A slice of cake costs $4.25. A sandwich costs "
+        "$6.90. A bottle of water costs $1.75. A salad costs $7.20. Thank you for your visit.",
+        "The lap times were 58.21, 57.94, 58.03, 57.88, 58.40, 59.12, 58.77, 58.65, 58.31, 57.99, "
+        "and 57.75, which was the best of the day.",
+    ],
+)
+def test_consecutive_decimal_numbers_do_not_exceed_max_tokens(tokenizer: Tokenizer, text: str):
+    """When every sentence or clause ends on a decimal number, keeping each one with the next must
+    not turn the whole text into one chunk: the model stops before the end of it."""
+    chunks = _split(tokenizer, text, 50)
+    assert len(chunks) > 1
+    assert all(len(tokenizer.encode(chunk)) <= 50 for chunk in chunks), chunks
+    assert " ".join(chunks).split() == text.split()
+
+
 def test_splits_without_decimal_numbers_are_unchanged(tokenizer: Tokenizer):
     assert _split(tokenizer, "First sentence here. Second sentence here. Third one.", 10) == [
         "First sentence here.",

@@ -362,11 +362,16 @@ pub fn split_into_best_sentences(
 
     // Never end a chunk on a decimal number: "... $822.95," would become the chunk "... $822.95."
     // and the model takes the decimal point for the sentence end, stopping before the decimals.
-    // Such a segment stays with the next one.
+    // Such a segment stays with the next one, unless that one ends on a decimal number too and does
+    // not fit: a list of prices would otherwise become a single chunk, however long it is.
     let mut glued_segments: Vec<(usize, String)> = Vec::new();
     for (nb_tokens, text) in refined_segments {
         match glued_segments.last_mut() {
-            Some((prev_tokens, prev_text)) if ends_with_decimal_number(prev_text) => {
+            Some((prev_tokens, prev_text))
+                if ends_with_decimal_number(prev_text)
+                    && (*prev_tokens + nb_tokens <= max_tokens
+                        || !ends_with_decimal_number(&text)) =>
+            {
                 *prev_tokens += nb_tokens;
                 *prev_text = format!("{} {}", prev_text.trim_end(), text.trim());
             }
@@ -572,6 +577,11 @@ mod tests {
             split_into_best_sentences(&CharTokenizer, "It is 3.14. Next one. Last.", 12, &o)
                 .unwrap();
         assert_eq!(chunks, ["It is 3.14. Next one.", "Last."]);
+        // A list of decimal numbers must not become a single chunk.
+        let chunks =
+            split_into_best_sentences(&CharTokenizer, "Tea is 2.80. Pie is 4.25. Bye.", 14, &o)
+                .unwrap();
+        assert_eq!(chunks, ["Tea is 2.80.", "Pie is 4.25. Bye."]);
     }
 
     #[test]

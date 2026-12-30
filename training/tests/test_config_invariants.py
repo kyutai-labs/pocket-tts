@@ -64,6 +64,13 @@ def test_distill_teacher_weights_point_at_the_scratch_run():
     )
 
 
+def test_distill_uses_the_scratch_manifests():
+    scratch = load_args(SCRATCH).data
+    distill = load_args(DISTILL).data
+    assert distill.train_jsonl == scratch.train_jsonl
+    assert distill.valid_jsonl == scratch.valid_jsonl
+
+
 class TestArgValidation:
     """Misconfigurations that used to run and quietly do the wrong thing."""
 

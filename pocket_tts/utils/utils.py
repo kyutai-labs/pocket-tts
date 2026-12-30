@@ -109,10 +109,19 @@ def download_if_necessary(file_path: str) -> Path:
         suffix = Path(urlparse(file_path).path).suffix
         cached_file = cache_dir / (hashlib.sha256(file_path.encode()).hexdigest() + suffix)
         if not cached_file.exists():
-            response = requests.get(file_path)
+            response = requests.get(file_path, timeout=(10, 60))
             response.raise_for_status()
-            with open(cached_file, "wb") as f:
-                f.write(response.content)
+            # Write to a temporary file first and rename it into place, so an
+            # interrupted download never leaves a truncated file in the cache
+            # that every later run would mistake for a complete download.
+            temporary_file = cached_file.with_suffix(cached_file.suffix + ".part")
+            try:
+                with open(temporary_file, "wb") as f:
+                    f.write(response.content)
+                os.replace(temporary_file, cached_file)
+            except BaseException:
+                temporary_file.unlink(missing_ok=True)
+                raise
         return cached_file
     elif file_path.startswith("hf://"):
         file_path = file_path.removeprefix("hf://")

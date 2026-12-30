@@ -15,7 +15,7 @@ def test_download_http_cache_suffix_ignores_query_string(
             pass
 
     monkeypatch.setattr(utils, "make_cache_directory", lambda: tmp_path)
-    monkeypatch.setattr(utils.requests, "get", lambda url: Response())
+    monkeypatch.setattr(utils.requests, "get", lambda url, **kwargs: Response())
 
     cached_file = utils.download_if_necessary("https://example.com/audio.wav?download=true")
 
@@ -23,6 +23,53 @@ def test_download_http_cache_suffix_ignores_query_string(
     assert cached_file.suffix == ".wav"
     assert "?" not in cached_file.name
     assert cached_file.read_bytes() == b"data"
+
+
+def test_interrupted_download_does_not_poison_the_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    """A download that fails while being written must not leave a truncated
+    file behind: the next call would return it instead of downloading again."""
+
+    class Response:
+        content = b"complete audio data"
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(utils, "make_cache_directory", lambda: tmp_path)
+    monkeypatch.setattr(utils.requests, "get", lambda url, **kwargs: Response())
+
+    real_open = open
+
+    def failing_open(path, mode="r", *args, **kwargs):
+        file = real_open(path, mode, *args, **kwargs)
+        if "wb" not in mode:
+            return file
+
+        class FailingWriter:
+            def write(self, data):
+                file.write(data[:5])
+                raise OSError("interrupted")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                file.close()
+
+        return FailingWriter()
+
+    monkeypatch.setattr("builtins.open", failing_open)
+    with pytest.raises(OSError, match="interrupted"):
+        utils.download_if_necessary("https://example.com/voice.wav")
+    assert list(tmp_path.iterdir()) == []
+
+    monkeypatch.undo()
+    monkeypatch.setattr(utils, "make_cache_directory", lambda: tmp_path)
+    monkeypatch.setattr(utils.requests, "get", lambda url, **kwargs: Response())
+    cached_file = utils.download_if_necessary("https://example.com/voice.wav")
+    assert cached_file.read_bytes() == b"complete audio data"
 
 
 @pytest.mark.parametrize(

@@ -447,6 +447,21 @@ def test_sentence_ending_on_an_abbreviation_still_splits(tokenizer: Tokenizer):
 
 
 @pytest.mark.parametrize(
+    "text, kept",
+    [
+        ("Cinq ans plus tard seulement, M. Bovary connut la vérité, et il l'accepta.", "M. Bovary"),
+        ("Yo le aseguro al Sr. Rey que no hay otra casa como esta, ni la habrá.", "Sr. Rey"),
+        ("Nel pomeriggio il dott. Bianchi parlò a lungo, poi tornò a casa.", "dott. Bianchi"),
+        ("Gisteren middag sprak dhr. Jansen met de buren, en toen ging hij weg.", "dhr. Jansen"),
+    ],
+)
+def test_titles_of_other_languages_stay_with_their_name(tokenizer: Tokenizer, text: str, kept: str):
+    chunks = _split(tokenizer, text, 20)
+    assert len(chunks) > 1
+    assert any(kept in chunk for chunk in chunks), chunks
+
+
+@pytest.mark.parametrize(
     "text, max_tokens, expected",
     [
         ("He said “Stop.”", 50, ["He said “Stop.”"]),

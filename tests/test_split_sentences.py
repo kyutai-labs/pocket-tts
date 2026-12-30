@@ -204,6 +204,45 @@ def test_sentence_ending_in_number_before_number_still_splits(tokenizer: Tokeniz
     assert chunks == ["I counted to 3.", "14 people were there."]
 
 
+@pytest.mark.parametrize(
+    "text, date",
+    [
+        ("Willy Brandt starb am 8. Oktober 1992 in Unkel am Rhein.", "8. Oktober 1992"),
+        ("Er kam am 14. März in Berlin an und blieb bis zum Sommer.", "14. März"),
+        ("Das Haus stammt aus dem 19. Jahrhundert und steht noch.", "19. Jahrhundert"),
+    ],
+)
+def test_german_dates_are_not_split(tokenizer: Tokenizer, text: str, date: str):
+    """A German day of the month is an ordinal, written with a period before the month."""
+    chunks = split_into_best_sentences(
+        tokenizer, text, 10, pad_with_spaces_for_short_inputs=False, remove_semicolons=False
+    )
+    assert any(date in chunk for chunk in chunks), chunks
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (
+            "Sie wohnt im Haus Nummer 12. Danach kommt der Wald.",
+            ["Sie wohnt im Haus Nummer 12.", "Danach kommt der Wald."],
+        ),
+        ("Sie zogen im Jahr 1990. Mai und Juni.", ["Sie zogen im Jahr 1990.", "Mai und Juni."]),
+        (
+            "They took 500 km2. August von Mackensen waited.",
+            ["They took 500 km2.", "August von Mackensen waited."],
+        ),
+    ],
+)
+def test_other_numbers_before_a_period_still_end_the_sentence(
+    tokenizer: Tokenizer, text: str, expected: list[str]
+):
+    chunks = split_into_best_sentences(
+        tokenizer, text, 10, pad_with_spaces_for_short_inputs=False, remove_semicolons=False
+    )
+    assert chunks == expected
+
+
 def test_decimal_check_decodes_only_tokens_near_each_period(
     tokenizer: Tokenizer, monkeypatch: pytest.MonkeyPatch
 ):

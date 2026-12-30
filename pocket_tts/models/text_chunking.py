@@ -63,6 +63,15 @@ _TERMINAL_PUNCTUATION = ".!?\u2026"
 # A segment ending on a decimal number, as in "... a fee of $822.95,", "... is 3.14." or, with a
 # decimal comma, "... de 822,95 €,"
 _ENDS_WITH_DECIMAL_NUMBER = re.compile(r"\d[.,]\d+\W*$")
+# German writes the day of the month and centuries as ordinals, with a period after the number:
+# "am 8. Oktober", "im 19. Jahrhundert".
+_ENDS_WITH_ORDINAL = re.compile(r"(?<![\w.,])\d\d?\.$")
+_GERMAN_ORDINAL_NOUN = re.compile(
+    r"\s*(Januar|Jänner|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember"
+    r"|Jahrhunderts?)\b"
+)
+# "Jahrhundert" is up to 7 tokens in the tokenizers of the other languages.
+_MAX_ORDINAL_NOUN_TOKENS = 12
 _WEAK_PUNCTUATION = ",;:-\u2013\u2014"
 _CLOSERS = "\"'\u201d\u2019)]\u00bb"
 _OPENERS = "\"'\u201c\u2018([\u00ab"
@@ -104,7 +113,7 @@ def _is_inner_punctuation(
     """Return True when the punctuation right before segment_start_idx does not end a sentence or
     clause: it is followed by a letter or digit without a space ("3.14", "3,14" with a decimal
     comma, "1,000", "4 p.m.", "www.kyutai.org", "jo@icloud.com"), or it ends a title that
-    precedes a name ("Dr. Miller", "e.g. this").
+    precedes a name ("Dr. Miller", "e.g. this") or a German ordinal ("8. Oktober").
 
     Only the tokens next to the boundary are decoded, so checking every sentence boundary
     stays linear in the text length. Decoding the period together with the next token keeps
@@ -115,7 +124,12 @@ def _is_inner_punctuation(
     if len(after) >= 2 and after[1].isalnum():
         return True
     window_start = max(0, segment_start_idx - 6)
-    words = tokenizer.decode(list_of_tokens[window_start:segment_start_idx]).split()
+    before = tokenizer.decode(list_of_tokens[window_start:segment_start_idx])
+    if _ENDS_WITH_ORDINAL.search(before):
+        noun_end = segment_start_idx + _MAX_ORDINAL_NOUN_TOKENS
+        noun = tokenizer.decode(list_of_tokens[segment_start_idx:noun_end])
+        return _GERMAN_ORDINAL_NOUN.match(noun) is not None
+    words = before.split()
     # The first word of the window may be cut, unless the window starts the text.
     return bool(words) and words[-1] in _TITLES and (len(words) > 1 or window_start == 0)
 

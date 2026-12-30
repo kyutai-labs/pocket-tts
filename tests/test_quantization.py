@@ -6,8 +6,10 @@ Verifies:
 2. load_model(quantize=True) applies quantization
 3. CLI --quantize flag is accepted
 4. Backend detection works
+5. The float32 weights are freed
 """
 
+import weakref
 from pathlib import Path
 
 import torch
@@ -16,7 +18,7 @@ from typer.testing import CliRunner
 from pocket_tts import TTSModel
 from pocket_tts.main import cli_app
 from pocket_tts.modules.transformer import StreamingTransformerLayer
-from pocket_tts.quantization import _get_backend
+from pocket_tts.quantization import RECOMMENDED_CONFIG, _get_backend, apply_dynamic_int8
 
 SHORT_TEXT = "Hello, this is a test."
 TEST_VOICE = "alba"
@@ -62,3 +64,13 @@ def test_cli_quantize_flag(tmp_path: Path):
 def test_backend_detection():
     backend = _get_backend()
     assert backend in ("torchao", "torch.ao")
+
+
+def test_quantization_frees_float_weights():
+    model = TTSModel.load_model()
+    layers = [m for m in model.flow_lm.transformer.modules() if isinstance(m, torch.nn.Linear)]
+    weights = [weakref.ref(layer.weight) for layer in layers]
+    del layers
+    apply_dynamic_int8(model.flow_lm, RECOMMENDED_CONFIG)
+    alive = sum(weight() is not None for weight in weights)
+    assert alive == 0, f"{alive} of {len(weights)} float32 weights are still in memory"

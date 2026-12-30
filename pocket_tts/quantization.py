@@ -9,6 +9,7 @@ in the FlowLM transformer. The flow matching network and Mimi VAE decoder
 remain in float32.
 """
 
+import gc
 import logging
 import platform
 
@@ -128,9 +129,10 @@ def _apply_torch_ao(flow_lm: FlowLMModel, quantize_groups: set[str]):
             quantize_dynamic(layer.self_attn, {nn.Linear}, dtype=torch.qint8, inplace=True)
 
         if "ffn" in quantize_groups:
-            layer.linear1 = quantize_dynamic(
-                nn.Sequential(layer.linear1), {nn.Linear}, dtype=torch.qint8
-            )[0]
-            layer.linear2 = quantize_dynamic(
-                nn.Sequential(layer.linear2), {nn.Linear}, dtype=torch.qint8
-            )[0]
+            wrapper = nn.Sequential(layer.linear1, layer.linear2)
+            quantize_dynamic(wrapper, {nn.Linear}, dtype=torch.qint8, inplace=True)
+            layer.linear1, layer.linear2 = wrapper
+
+    # quantize_dynamic leaves the float32 layers it replaced in reference cycles, so they
+    # would stay in memory until the garbage collector happens to run.
+    gc.collect()

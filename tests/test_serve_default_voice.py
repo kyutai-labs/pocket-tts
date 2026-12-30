@@ -58,6 +58,15 @@ def make_serve_runnable(monkeypatch: pytest.MonkeyPatch) -> FakeTTSModel:
     return fake_model
 
 
+def test_serve_rejects_reload(monkeypatch: pytest.MonkeyPatch):
+    make_serve_runnable(monkeypatch)
+
+    result = runner.invoke(main.cli_app, ["serve", "--reload"])
+
+    assert result.exit_code == 2, result.output
+    assert "No such option" in result.output
+
+
 def test_serve_loads_the_voice_given_by_the_default_voice_option(monkeypatch: pytest.MonkeyPatch):
     fake_model = make_serve_runnable(monkeypatch)
 

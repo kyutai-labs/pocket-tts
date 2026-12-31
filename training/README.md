@@ -303,7 +303,7 @@ Run:
 
 ```bash
 uv run training/eval/librispeech.py runs/scratch \
-    --librispeech-root /data/LibriSpeech/test-clean --use-ema
+    --librispeech-root /data/LibriSpeech/test-clean --use-ema --cfg 2.0
 ```
 
 Here are the numbers you should expect when training with our example setup:

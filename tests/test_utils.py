@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 
@@ -23,6 +25,34 @@ def test_download_http_cache_suffix_ignores_query_string(
     assert cached_file.suffix == ".wav"
     assert "?" not in cached_file.name
     assert cached_file.read_bytes() == b"data"
+
+
+def test_concurrent_downloads_of_same_url(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    class Response:
+        content = b"complete audio data"
+
+        def raise_for_status(self):
+            pass
+
+    # Make both downloads finish writing before either publishes its file.
+    ready = Barrier(2, timeout=5)
+    replace = utils.os.replace
+
+    def synchronized_replace(source: Path, target: Path):
+        ready.wait()
+        replace(source, target)
+
+    monkeypatch.setattr(utils, "make_cache_directory", lambda: tmp_path)
+    monkeypatch.setattr(utils.requests, "get", lambda url, **kwargs: Response())
+    monkeypatch.setattr(utils.os, "replace", synchronized_replace)
+
+    url = "https://example.com/voice.wav"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first, second = pool.map(utils.download_if_necessary, [url, url])
+
+    assert first == second
+    assert first.read_bytes() == Response.content
+    assert list(tmp_path.iterdir()) == [first]
 
 
 def test_interrupted_download_does_not_poison_the_cache(

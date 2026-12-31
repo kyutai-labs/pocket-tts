@@ -6,6 +6,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import requests
 import torch
@@ -114,7 +115,7 @@ def download_if_necessary(file_path: str) -> Path:
             # Write to a temporary file first and rename it into place, so an
             # interrupted download never leaves a truncated file in the cache
             # that every later run would mistake for a complete download.
-            temporary_file = cached_file.with_suffix(cached_file.suffix + ".part")
+            temporary_file = cache_dir / f"{uuid4().hex}.part"
             try:
                 with open(temporary_file, "wb") as f:
                     f.write(response.content)

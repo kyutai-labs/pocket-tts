@@ -4,6 +4,7 @@ import pytest
 
 from pocket_tts.models.tts_model import prepare_text_prompt, split_into_best_sentences
 from pocket_tts.modules.text_conditioner import Tokenizer, get_default_tokenizer
+from pocket_tts.utils.config import CONFIGS_DIR, load_config
 
 
 @pytest.fixture(scope="session")
@@ -526,6 +527,9 @@ DROP_QUOTES = {c: "" for c in '"“”'}
         ("“We left at 5 p.m., sir.”, he said.", DROP_QUOTES, "We left at 5 p.m., sir. he said."),
         ("“It is done.”, he said.", DROP_QUOTES, "It is done. he said."),
         ("It is done. — He left.", {"—": ","}, "It is done. He left."),
+        # As with "...", the comma written after an ellipsis is kept.
+        ("He waited…, then left.", {"…": "..."}, "He waited..., then left."),
+        ("“He waited…”, he said.", {**DROP_QUOTES, "…": "..."}, "He waited... he said."),
     ],
 )
 def test_replace_characters_only_drops_stray_commas(
@@ -607,3 +611,37 @@ def test_chunks_cut_after_a_kept_comma_join_back_to_the_prepared_text(
         " ".join(chunks), False, False, replace_characters=replace_characters
     )
     assert joined == whole == text
+
+
+@pytest.mark.parametrize("language", sorted(path.stem for path in CONFIGS_DIR.glob("*.yaml")))
+def test_unicode_ellipsis_ends_a_sentence(tokenizer: Tokenizer, language: str):
+    """A single "…" character splits a long text like three periods do."""
+    config = load_config(CONFIGS_DIR / f"{language}.yaml")
+    dots = "Nobody came... The street was empty... Then a door closed... It was late..."
+    expected = ["Nobody came... The street was empty...", "Then a door closed... It was late..."]
+    for text in (dots, dots.replace("...", "…")):
+        chunks = split_into_best_sentences(
+            tokenizer, text, 14, False, False, replace_characters=config.replace_characters
+        )
+        assert [" ".join(chunk.split()) for chunk in chunks] == expected
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("… Then he left the room.", ["... Then he left the room."]),
+        ("He left the room. … Nobody spoke.", ["He left the room.", "... Nobody spoke."]),
+        (
+            "She left the room. “…and then he stopped.” Nobody spoke.",
+            ["She left the room.", '"...and then he stopped."', "Nobody spoke."],
+        ),
+        ("He waited…, then he left the room.", ["He waited...,", "then he left the room."]),
+    ],
+)
+def test_ellipsis_that_opens_a_sentence_stays_with_it(
+    tokenizer: Tokenizer, text: str, expected: list[str]
+):
+    chunks = split_into_best_sentences(
+        tokenizer, text, 8, False, False, replace_characters={"…": "...", "“": '"', "”": '"'}
+    )
+    assert [" ".join(chunk.split()) for chunk in chunks] == expected

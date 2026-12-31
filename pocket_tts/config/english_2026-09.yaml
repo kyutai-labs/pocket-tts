@@ -12,6 +12,7 @@ default_temperature: 0.3
 replace_characters:
   '’': "'"
   '‘': "'"
+  '…': '...'
 
 flow_lm:
   insert_bos_before_voice: true

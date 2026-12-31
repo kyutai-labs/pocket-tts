@@ -87,8 +87,9 @@ fn drop_punctuation_after_sentence_end(text: &str) -> String {
 pub fn prepare_text_prompt(text: &str, options: &TextOptions) -> Result<(String, usize)> {
     let mut text = text.trim().to_string();
     if !options.replace_characters.is_empty() {
-        // A comma written right after a period belongs to an abbreviation ("5 p.m., and"): tidy
-        // each side of it on its own.
+        // A comma written right after a period belongs to an abbreviation ("5 p.m., and"), and one
+        // after an ellipsis goes on with the sentence ("Well…, no"): tidy each side of it on its
+        // own.
         let mut tidied = String::with_capacity(text.len());
         let mut part = String::new();
         let mut chars = text.chars().peekable();
@@ -98,7 +99,9 @@ pub fn prepare_text_prompt(text: &str, options: &TextOptions) -> Result<(String,
                 None => part.push(c),
             }
             let next = chars.peek();
-            if next.is_none() || (c == '.' && matches!(next, Some(',' | ';' | ':'))) {
+            if next.is_none()
+                || (matches!(c, '.' | '\u{2026}') && matches!(next, Some(',' | ';' | ':')))
+            {
                 tidied.push_str(&drop_punctuation_after_sentence_end(&part));
                 part.clear();
             }
@@ -217,6 +220,26 @@ fn ends_with_decimal_number(text: &str) -> bool {
         && rest.next().is_some_and(char::is_numeric)
 }
 
+/// An opening quote can span several byte tokens too.
+const MAX_OPENER_TOKENS: usize = 8;
+
+/// Whether only opening quotes or brackets come before the punctuation at `mark_idx`, as in
+/// "... then he left." or "“...and then he left.”": it belongs to the words after it.
+fn opens_segment(
+    tokens: &[u32],
+    segment_start_idx: usize,
+    mark_idx: usize,
+    tokenizer: &dyn TextTokenizer,
+) -> bool {
+    if mark_idx - segment_start_idx > MAX_OPENER_TOKENS {
+        return false;
+    }
+    // Tokens that end inside a character may fail to decode: they are not an opening quote.
+    tokenizer
+        .decode(&tokens[segment_start_idx..mark_idx])
+        .is_ok_and(|before| before.chars().all(|c| c == ' ' || OPENERS.contains(c)))
+}
+
 /// A closing quote can span several byte tokens; bound the lookahead so the check stays linear.
 const MAX_CLOSER_TOKENS: usize = 8;
 
@@ -271,14 +294,21 @@ fn find_boundary_indices(
     let boundary_set: HashSet<u32> = boundary_tokens.iter().copied().collect();
     let mut indices = vec![0];
     let mut previous_was_boundary = false;
+    let mut mark_idx = 0; // first token of the current run of punctuation
     for (idx, token) in tokens.iter().enumerate() {
         if boundary_set.contains(token) {
+            if !previous_was_boundary {
+                mark_idx = idx;
+            }
             previous_was_boundary = true;
             continue;
         }
         if previous_was_boundary {
             let is_inner = match inner_tokenizer {
-                Some(tokenizer) => is_inner_punctuation(tokens, idx, tokenizer)?,
+                Some(tokenizer) => {
+                    is_inner_punctuation(tokens, idx, tokenizer)?
+                        || opens_segment(tokens, *indices.last().unwrap(), mark_idx, tokenizer)
+                }
                 None => false,
             };
             if !is_inner {
@@ -533,6 +563,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unicode_ellipsis_is_written_as_periods() {
+        for language in ["english", "french", "spanish_24l"] {
+            let (config, _) = crate::config::Config::load(Some(language), None).unwrap();
+            let options = TextOptions::from_config(&config);
+            let (text, _) = prepare_text_prompt("Nobody… The end…", &options).unwrap();
+            assert_eq!(text, "Nobody... The end...", "{language}");
+            // As with "...", the comma written after it is kept.
+            let (text, _) = prepare_text_prompt("Nobody…, then you…", &options).unwrap();
+            assert_eq!(text, "Nobody..., then you...", "{language}");
+        }
+    }
+
     // The expected values are what the Python implementation returns with the same tokenizer,
     // whose decoded segments keep their leading space (hence the double spaces).
     #[test]
@@ -543,6 +586,18 @@ mod tests {
         assert_eq!(chunks, ["First one.  Second one!", "Third one?"]);
         let chunks = split_into_best_sentences(&CharTokenizer, text, 1000, &o).unwrap();
         assert_eq!(chunks, ["First one.  Second one!  Third one?"]);
+        // An ellipsis that opens a sentence stays with it.
+        let text = "She left. \"...And then?\" he asked. ... Nobody spoke.";
+        let chunks = split_into_best_sentences(&CharTokenizer, text, 15, &o).unwrap();
+        assert_eq!(
+            chunks,
+            [
+                "She left.",
+                "\"...And then?\"",
+                "he asked.",
+                "... Nobody spoke."
+            ]
+        );
     }
 
     #[test]

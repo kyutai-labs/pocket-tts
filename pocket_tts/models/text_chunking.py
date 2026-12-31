@@ -25,8 +25,9 @@ def prepare_text_prompt(
         table = str.maketrans(replace_characters)
         # Deleted quotes leave '"Hi?", she said' as 'Hi?, she said', which reads as a sentence end
         # followed by a stray comma; keep the sentence mark only. A comma written right after a
-        # period belongs to an abbreviation ("5 p.m., and"): tidy each side of it on its own.
-        parts = re.split(r"(?<=\.)(?=[,;:])", text)
+        # period belongs to an abbreviation ("5 p.m., and"), and one after an ellipsis goes on with
+        # the sentence ("Well…, no"): tidy each side of it on its own.
+        parts = re.split(r"(?<=[.\u2026])(?=[,;:])", text)
         parts = [re.sub(r"([.!?\u2026])\s*[,;:]", r"\1", part.translate(table)) for part in parts]
         text = " ".join("".join(parts).split())
     if text == "":
@@ -120,6 +121,19 @@ def _is_inner_punctuation(
     return bool(words) and words[-1] in _TITLES and (len(words) > 1 or window_start == 0)
 
 
+def _opens_segment(
+    list_of_tokens: list[int], segment_start_idx: int, mark_idx: int, tokenizer: Tokenizer
+) -> bool:
+    """Return True when only opening quotes or brackets come before the punctuation at mark_idx, as
+    in "... then he left." or "“...and then he left.”": it belongs to the words after it."""
+    if mark_idx - segment_start_idx > _MAX_OPENER_TOKENS:
+        return False
+    before = tokenizer.decode(list_of_tokens[segment_start_idx:mark_idx])
+    return not before.strip(_OPENERS + " ")
+
+
+# An opening quote can span several byte tokens too.
+_MAX_OPENER_TOKENS = 8
 # A closing quote can span several byte tokens; bound the lookahead so the check stays linear.
 _MAX_CLOSER_TOKENS = 8
 # Characters allowed after the punctuation while skipping closers: U+FFFD is an incomplete closer.
@@ -169,15 +183,21 @@ def _find_boundary_indices(
     boundary_set = set(boundary_tokens)
     indices = [0]
     previous_was_boundary = False
+    mark_idx = 0  # first token of the current run of punctuation
     for idx, token in enumerate(list_of_tokens):
         if token in boundary_set:
+            if not previous_was_boundary:
+                mark_idx = idx
             previous_was_boundary = True
         else:
             if previous_was_boundary:
                 if (
                     skip_inner_punctuation
                     and tokenizer is not None
-                    and _is_inner_punctuation(list_of_tokens, idx, tokenizer)
+                    and (
+                        _is_inner_punctuation(list_of_tokens, idx, tokenizer)
+                        or _opens_segment(list_of_tokens, indices[-1], mark_idx, tokenizer)
+                    )
                 ):
                     previous_was_boundary = False
                     continue

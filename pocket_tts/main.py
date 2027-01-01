@@ -75,6 +75,13 @@ async def root() -> str:
     """Serve the frontend."""
     static_path = Path(__file__).parent / "static" / "index.html"
     content = static_path.read_text(encoding="utf-8")
+    # The Rust server shares this page but uses a different audio decoder.
+    content = content.replace(",.m4a,audio/*", ",.aif,.aiff,.opus,.oga")
+    content = content.replace(
+        "<!-- PYTHON_AUDIO_HINT -->",
+        "Convert M4A recordings to 16-bit PCM WAV before uploading. "
+        "Formats other than WAV require soundfile.",
+    )
     # Replace the placeholder with the actual default text prompt
     origin = str(_loaded_model().origin)
     print(origin)

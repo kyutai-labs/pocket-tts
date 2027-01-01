@@ -148,3 +148,13 @@ def test_tts_endpoint_passes_teacher_force_previous_chunk_to_the_model(
 
     assert response.status_code == 200
     assert fake_model.teacher_forcing_used == [False, True]
+
+
+def test_voice_picker_formats(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(main, "tts_model", SimpleNamespace(origin="english"))
+    response = TestClient(main.web_app).get("/")
+
+    assert response.status_code == 200
+    picker = response.text.split('id="voice-wav-input"', 1)[1].split(">", 1)[0]
+    assert 'accept=".wav,.mp3,.flac,.ogg,.aif,.aiff,.opus,.oga"' in picker
+    assert "Convert M4A recordings to 16-bit PCM WAV" in response.text
